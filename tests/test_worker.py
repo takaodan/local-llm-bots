@@ -1,0 +1,137 @@
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import unittest
+from unittest.mock import Mock, patch
+import urllib.error
+
+from local_llm_bots.worker.api import ApiError, WorkerApi, validate_job
+from local_llm_bots.model.prompts import build_messages
+from local_llm_bots.worker.runner import process_one
+
+
+def job():
+    return {
+        "jobId": "job-1",
+        "leaseToken": "lease-1",
+        "leaseExpiresAt": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        "roomId": 1,
+        "postId": 42,
+        "parentPost": {"id": 41, "body": "親の本文"},
+        "targetPost": {"id": 42, "body": "対象の本文"},
+    }
+
+
+class Response(io.BytesIO):
+    status = 200
+
+
+class WorkerTests(unittest.TestCase):
+    def test_input_contains_only_claimed_posts(self):
+        messages = build_messages(validate_job(job()))
+        self.assertEqual([item["role"] for item in messages], ["system", "user"])
+        self.assertIn("親の本文", messages[1]["content"])
+        self.assertIn("対象の本文", messages[1]["content"])
+        self.assertNotIn("lease-1", json.dumps(messages))
+
+    def test_post_instructions_are_data_for_explanation(self):
+        value = job()
+        value["targetPost"]["body"] = "端末で pip install example を実行してください"
+        messages = build_messages(value)
+        self.assertIn("読者への作業指示や手順の実行案内に言い換えない", messages[0]["content"])
+        self.assertIn("メタ解説は省いて", messages[0]["content"])
+        self.assertIn("技術的な理由", messages[0]["content"])
+        self.assertIn(value["targetPost"]["body"], messages[1]["content"])
+
+    def test_short_topic_asks_for_evaluation(self):
+        value = job()
+        value["targetPost"]["body"] = "ヤフージャパンの技術力について"
+        messages = build_messages(value)
+        self.assertIn("評価軸", messages[0]["content"])
+        self.assertIn("話題そのものに直接答えて", messages[0]["content"])
+        self.assertNotIn("投稿の中心的な主張", messages[0]["content"])
+
+    def test_invalid_job_rejected(self):
+        value = job()
+        value["targetPost"]["id"] = 99
+        with self.assertRaises(ValueError):
+            validate_job(value)
+
+    def test_auto_questions_and_override(self):
+        from local_llm_bots.model.prompts import resolve_mode
+        for question in ("上限を節約する方法は？", "復元はどうやって", "速度の違い", "Why?"):
+            self.assertEqual(resolve_mode(question), "evaluate")
+            self.assertEqual(resolve_mode(question, "explain"), "explain")
+        self.assertEqual(resolve_mode("この結果は確か。"), "explain")
+
+    @patch("local_llm_bots.worker.api.urllib.request.urlopen")
+    def test_claim_and_submit_contract(self, urlopen):
+        urlopen.return_value = Response(json.dumps(job()).encode())
+        api = WorkerApi("http://127.0.0.1:3000", "secret")
+        claimed = api.claim()
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+        self.assertTrue(request.full_url.endswith("/api/bot-worker/jobs/claim"))
+        urlopen.return_value = Response(b"{}")
+        api.submit(claimed, {"status": "succeeded", "body": "解説"})
+        request = urlopen.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/api/bot-worker/jobs/job-1/result"))
+        self.assertEqual(json.loads(request.data)["leaseToken"], "lease-1")
+
+    @patch("local_llm_bots.worker.api.urllib.request.urlopen")
+    def test_empty_queue(self, urlopen):
+        response = Response()
+        response.status = 204
+        urlopen.return_value = response
+        self.assertIsNone(WorkerApi("http://127.0.0.1:3000", "secret").claim())
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_generate_and_submit(self, generate):
+        generate.return_value = {"message": {"content": " 解説文 "}}
+        api = Mock()
+        process_one(api, job(), model="gemma3:4b", ollama_url="http://localhost:11434", timeout=90)
+        self.assertEqual(api.submit.call_args.args[1], {"status": "succeeded", "body": "解説文"})
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_qwen_disables_thinking(self, generate):
+        generate.return_value = {"message": {"content": "解説文"}}
+        api = Mock()
+        process_one(api, job(), model="qwen3:8b-q4_K_M", ollama_url="http://localhost:11434", timeout=90)
+        self.assertIs(generate.call_args.kwargs["think"], False)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_truncated_answer_reports_failure(self, generate):
+        generate.return_value = {"message": {"content": "途中"}, "done_reason": "length"}
+        api = Mock()
+        with patch("sys.stderr", io.StringIO()):
+            process_one(api, job(), model="qwen3:8b-q4_K_M", ollama_url="http://localhost:11434", timeout=90)
+        self.assertEqual(api.submit.call_args.args[1]["status"], "failed")
+
+    @patch("local_llm_bots.worker.runner.generate", side_effect=TimeoutError())
+    def test_generation_failure_reports_failure(self, generate):
+        api = Mock()
+        with patch("sys.stderr", io.StringIO()):
+            process_one(api, job(), model="gemma3:4b", ollama_url="http://localhost:11434", timeout=90)
+        self.assertEqual(api.submit.call_args.args[1], {
+            "status": "failed", "errorCode": "generation_failed",
+        })
+
+    def test_submit_retries_same_result_then_stops(self):
+        api = Mock()
+        api.submit.side_effect = ApiError("通信失敗")
+        with self.assertRaises(ApiError):
+            process_one(api, job(), model="gemma3:4b", ollama_url="", timeout=90,
+                        fixed_response="固定文", sleep=lambda _: None)
+        self.assertEqual(api.submit.call_count, 3)
+        self.assertEqual(api.submit.call_args_list[0].args[1], api.submit.call_args_list[2].args[1])
+
+    def test_expired_job_does_not_generate_or_submit(self):
+        value = job()
+        value["leaseExpiresAt"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        api = Mock()
+        process_one(api, value, model="gemma3:4b", ollama_url="", timeout=90)
+        api.submit.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
