@@ -12,7 +12,7 @@ from ..model.prompts import build_messages, resolve_mode
 from .api import ApiError, WorkerApi
 
 
-def generate_explanation(job, *, model, ollama_url, timeout, mode="auto"):
+def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False):
     mode = resolve_mode(job["targetPost"]["body"], mode)
     result = generate(build_messages(job, mode), model=model, base_url=ollama_url,
                       timeout=timeout,
@@ -22,7 +22,19 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto"):
     if result.get("done_reason") == "length":
         raise ValueError("生成が上限で途中終了しました")
     body = result["message"]["content"].strip()
-    return {"status": "succeeded", "body": body}
+    explanation = {"status": "succeeded", "body": body}
+    if stats:
+        # 投稿本文や生成本文を含めず、測定情報だけを返却
+        explanation["stats"] = {
+            "model": result.get("model", model),
+            "mode": mode,
+            "done_reason": result.get("done_reason"),
+            "total_duration": result.get("total_duration"),
+            "load_duration": result.get("load_duration"),
+            "prompt_eval_count": result.get("prompt_eval_count"),
+            "eval_count": result.get("eval_count"),
+        }
+    return explanation
 
 
 def process_one(api, job, *, model, ollama_url, timeout, fixed_response=None, sleep=time.sleep):

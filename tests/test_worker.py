@@ -51,6 +51,26 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("話題そのものに直接答えて", messages[0]["content"])
         self.assertNotIn("投稿の中心的な主張", messages[0]["content"])
 
+    def test_unrelated_question_does_not_receive_token_limit_instructions(self):
+        value = job()
+        value["parentPost"] = None
+        value["targetPost"]["body"] = "今日の晩御飯なにがいい？"
+        messages = build_messages(value)
+        self.assertNotIn("トークン", json.dumps(messages, ensure_ascii=False))
+        self.assertNotIn("利用上限", json.dumps(messages, ensure_ascii=False))
+        self.assertIn("質問そのものに", messages[0]["content"])
+        self.assertNotIn("評価軸", messages[0]["content"])
+
+    def test_question_instructions_are_independent_of_subject(self):
+        value = job()
+        instructions = []
+        for question in ("植物を育てるコツは？", "実行回数を節約する方法は？"):
+            value["targetPost"]["body"] = question
+            system, user = build_messages(value)
+            self.assertIn(question, user["content"])
+            instructions.append((system["content"], user["content"].replace(question, "")))
+        self.assertEqual(instructions[0], instructions[1])
+
     def test_invalid_job_rejected(self):
         value = job()
         value["targetPost"]["id"] = 99
