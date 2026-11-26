@@ -1,6 +1,7 @@
 """投稿の解説文をローカルで試すCLI。"""
 
 import argparse
+import json
 import sys
 import urllib.error
 
@@ -14,6 +15,7 @@ def main(argv=None):
     parser.add_argument("--model", default="gemma3:4b")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=float, default=90)
+    parser.add_argument("--stats", action="store_true", help="測定情報を標準エラーへ表示（時間はナノ秒）")
     parser.add_argument("--mode", choices=("auto", "explain", "evaluate"), default="auto",
                         help="自動判定、投稿解説、対象評価を選択")
     args = parser.parse_args(argv)
@@ -27,12 +29,15 @@ def main(argv=None):
     }
     try:
         result = generate_explanation(
-            job, model=args.model, ollama_url=args.ollama_url, timeout=args.timeout, mode=args.mode
+            job, model=args.model, ollama_url=args.ollama_url, timeout=args.timeout,
+            mode=args.mode, stats=args.stats
         )
     except (urllib.error.URLError, TimeoutError, ValueError) as error:
         print(f"解説の生成に失敗しました: {error}", file=sys.stderr)
         return 1
     print(result["body"])
+    if args.stats:
+        print(json.dumps(result["stats"], ensure_ascii=False), file=sys.stderr)
     return 0
 
 

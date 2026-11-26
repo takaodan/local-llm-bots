@@ -41,6 +41,7 @@ API接続前に解説文体を試す場合は、次のコマンドを使いま�
 python3 -m local_llm_bots.explain "この投稿は何を述べていますか"
 python3 -m local_llm_bots.explain --parent "親投稿の本文" "対象投稿の本文"
 python3 -m local_llm_bots.explain --model qwen3:8b-q4_K_M "対象投稿の本文"
+python3 -m local_llm_bots.explain --stats "今日の晩御飯なにがいい？"
 ```
 
 ワーカーを使う場合は、接続先と専用トークンを環境変数で設定します。まず固定文でAPI疎通を確認できます。
@@ -53,6 +54,8 @@ python3 -m local_llm_bots.worker
 ```
 
 `--once` はジョブ取得を1回だけ試します。通常は空き時に3秒間隔で取得を続けます。`OLLAMA_URL` と `OLLAMA_MODEL` で生成先とモデルを変更できます。ジョブ取得・結果送信のAPIは仕様案であり、接続先に実装されるまで通信できません。トークンをリポジトリやログへ保存しないでください。
+
+依頼から結果表示までの流れは [処理フロー](docs/worker-flow.md)、Ubuntuでの常駐起動、初回設定、疎通確認は [運用手順](docs/operations.md) を参照してください。
 
 解説生成ではQwen3系モデルの思考出力を無効にします。出力上限で本文が途中終了した場合は失敗として扱います。モデル名は `ollama list` に表示されるタグを指定してください。
 
