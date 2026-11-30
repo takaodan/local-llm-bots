@@ -20,6 +20,8 @@ docs/            ワーカー仕様と調整記録
 
 ## 実行
 
+常駐サービスの導入・確認は [運用手順](docs/operations.md)、本番の配置と実行ユーザーの分離方針は [本番デプロイの予定構成](docs/production-deployment.md) を参照してください。
+
 Python 3.9以降と、起動済みのOllama、`gemma3:4b` モデルが必要です。Pythonの外部パッケージは使いません。
 
 ```bash
