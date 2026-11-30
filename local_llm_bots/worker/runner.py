@@ -12,13 +12,18 @@ from ..model.prompts import build_messages, resolve_mode
 from .api import ApiError, WorkerApi
 
 
-def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False):
+def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False,
+                         think=None):
     mode = resolve_mode(job["targetPost"]["body"], mode)
+    if think is None:
+        # Qwen3系は思考文が出力枠を消費して本文が空になる事例があるため通常は無効化
+        think = False if model.startswith(("qwen3:", "qwen3.5:")) else None
+
     result = generate(build_messages(job, mode), model=model, base_url=ollama_url,
                       timeout=timeout,
                       num_predict=550 if mode == "evaluate" else 350,
                       temperature=0.2, repeat_penalty=1.1,
-                      think=False if model.startswith("qwen3:") else None)
+                      think=think)
     if result.get("done_reason") == "length":
         raise ValueError("生成が上限で途中終了しました")
     body = result["message"]["content"].strip()
