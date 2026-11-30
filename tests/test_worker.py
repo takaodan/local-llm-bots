@@ -120,6 +120,22 @@ class WorkerTests(unittest.TestCase):
         self.assertIs(generate.call_args.kwargs["think"], False)
 
     @patch("local_llm_bots.worker.runner.generate")
+    def test_qwen35_disables_thinking(self, generate):
+        generate.return_value = {"message": {"content": "解説文"}}
+        api = Mock()
+        process_one(api, job(), model="qwen3.5:4b", ollama_url="http://localhost:11434", timeout=90)
+        self.assertIs(generate.call_args.kwargs["think"], False)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_explicit_thinking_setting_overrides_qwen_default(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "解説文"}}
+        generate_explanation(job(), model="qwen3.5:4b", ollama_url="http://localhost:11434",
+                             timeout=90, think=True)
+        self.assertIs(generate.call_args.kwargs["think"], True)
+
+    @patch("local_llm_bots.worker.runner.generate")
     def test_truncated_answer_reports_failure(self, generate):
         generate.return_value = {"message": {"content": "途中"}, "done_reason": "length"}
         api = Mock()
