@@ -1,6 +1,8 @@
-"""実行例: python3 scripts/benchmark_explain.py --repo . > after.jsonl"""
+"""回答を生成し、モデル別・開始日時別のJSONLへ保存。"""
 
 import argparse
+from datetime import datetime
+import re
 import json
 from pathlib import Path
 import sys
@@ -24,30 +26,53 @@ CASES = {
 }
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--output", type=Path, help="保存先を指定。既存ファイルは上書きしない")
     parser.add_argument("--model", default="qwen3:8b-q4_K_M")
     parser.add_argument("--limit", type=int, choices=range(1, 11), default=10)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--thinking", choices=("default", "on", "off"), default="default",
+        help="Thinkingの設定。defaultはワーカーの既定設定を使う",
+    )
+    args = parser.parse_args(argv)
     sys.path.insert(0, str(args.repo.resolve()))
     from local_llm_bots.model.prompts import resolve_mode
     from local_llm_bots.worker.runner import generate_explanation
 
-    cases = [(mode, post) for mode, posts in CASES.items() for post in posts]
-    for expected, post in cases[:args.limit]:
-        start = time.monotonic()
-        row = dict(post=post, expected=expected, mode=resolve_mode(post), model=args.model)
-        try:
-            result = generate_explanation(
-                {"parentPost": None, "targetPost": {"body": post}},
-                model=args.model, ollama_url="http://127.0.0.1:11434", timeout=90,
-            )
-            row["answer"] = result["body"]
-        except (OSError, ValueError) as error:
-            row["error"] = str(error)
-        row["seconds"] = round(time.monotonic() - start, 2)
-        print(json.dumps(row, ensure_ascii=False), flush=True)
+    started_at = datetime.now().astimezone()
+    # モデル名をパスとして解釈させず、名前空間付きモデルも単一ディレクトリへ保存
+    model_dir = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.model).strip(".-") or "model"
+    stamp = started_at.strftime("%Y%m%dT%H%M%S%f%z")
+    output_path = args.output or (
+        args.repo / "benchmarks" / model_dir
+        / f"{stamp}_thinking-{args.thinking}.answers.jsonl"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    # 排他作成で同名の測定結果の消失を防止
+    with output_path.open("x", encoding="utf-8") as output:
+        print(f"保存先: {output_path}", file=sys.stderr)
+        cases = [(mode, post) for mode, posts in CASES.items() for post in posts]
+        for expected, post in cases[:args.limit]:
+            start = time.monotonic()
+            row = dict(post=post, expected=expected, mode=resolve_mode(post),
+                       model=args.model, thinking=args.thinking,
+                       run_started_at=started_at.isoformat())
+            try:
+                # モデル系列ごとの既定動作と明示的なオン・オフを同じ入力で比較
+                think = {"default": None, "on": True, "off": False}[args.thinking]
+                result = generate_explanation(
+                    {"parentPost": None, "targetPost": {"body": post}},
+                    model=args.model, ollama_url="http://127.0.0.1:11434", timeout=90,
+                    think=think,
+                )
+                row["answer"] = result["body"]
+            except (OSError, ValueError) as error:
+                row["error"] = str(error)
+            row["seconds"] = round(time.monotonic() - start, 2)
+            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+            output.flush()
 
 
 if __name__ == "__main__":
