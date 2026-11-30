@@ -16,7 +16,7 @@ tests/           OllamaやジョブAPIを使わないテスト
 docs/            ワーカー仕様と調整記録
 ```
 
-ワーカーの構成とAPI契約案は [仕様書](docs/worker-spec.md)、WSL側へ渡す内容は [接続仕様](docs/chabot-worker-handoff.md)、モデル選択・プロンプト・推論パラメータの調整と積み残しは [調整記録](docs/model-and-inference-tuning.md) を参照してください。モデルの学習・評価コードを追加するときは、実行時に使う `model/` と分けて配置します。
+ワーカーの構成とAPI契約案は [仕様書](docs/worker-spec.md)、WSL側へ渡す内容は [接続仕様](docs/chabot-worker-handoff.md)、モデル選択・プロンプト・推論パラメータの調整と積み残しは [調整記録](docs/model-and-inference-tuning.md)、ベンチマーク生成からGemini採点までの再現手順は [評価手順](docs/benchmark-evaluation.md) を参照してください。モデルの学習・評価コードを追加するときは、実行時に使う `model/` と分けて配置します。
 
 ## 実行
 
@@ -70,3 +70,31 @@ python3 -m unittest discover -s tests
 ## 測定記録
 
 応答時にモデル、リクエスト全体の秒数、生成速度を表示します。比較する際はモデル名、質問、会話ターン数、計測日時、速度を一緒に記録してください。
+
+## ベンチマーク評価
+
+ベンチマーク回答をGemini Developer APIで採点できます。APIキーは環境変数で渡し、JSONLをローカルファイルに保存してから採点します。
+
+```bash
+python3 scripts/benchmark_explain.py --model qwen3.5:4b --thinking off
+export GEMINI_API_KEY=取得したAPIキー
+python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" --anonymize
+```
+
+Gemini無料枠では投稿本文・回答などの送信内容がGoogleの製品改善に使用される場合があります。社外秘情報や個人情報を含むデータを送らず、公開・匿名化済みの評価データだけを使ってください。`--anonymize` はメールアドレス、URL、@ユーザー名、電話番号の形式を置換しますが、氏名や本文から推測できる個人情報までは検出しません。
+
+評価は逐次実行し、既定で全API呼び出しの開始間を15秒空けます。行ごとの評価だけでなく、再試行や予備モデルへの切替もRPMを消費するため、同じ間隔制御を適用します。429、5xx、一時的な通信エラーには最大5回の指数バックオフで再試行し、サーバーの `Retry-After` があれば優先します。503は5秒を初期待機として指数バックオフします。429または503の再試行を使い切った場合に備え、`--fallback-model` を複数回指定できます。候補モデル名と無料枠の利用可否はアカウントや時期で変わるため、AI Studioで確認して指定してください。
+
+```bash
+python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" \
+  --model gemini-3.8-flash \
+  --fallback-model gemini-3.5-flash-lite \
+  --fallback-model gemini-2.5-flash-lite \
+  --anonymize
+```
+
+無料枠のRPM・TPM・RPDはモデルやプロジェクトで異なり、最新の上限は [AI StudioのRate limits](https://aistudio.google.com/rate-limit) で確認してください。間隔と再試行回数は `--interval` と `--retries` で調整できます。
+
+このスクリプトは依存を増やさないGemini REST APIを使います。既存のOpenAIクライアントを使う場合は、Geminiの [OpenAI互換API](https://aistudio.google.com/docs/openai) も利用できます。評価スコアは自動採点の参考値として扱ってください。
+
+回答は `benchmarks/<モデル名>/` に開始日時付きで自動保存し、採点結果も同じディレクトリへ保存します。保存先は標準エラーに表示します。既存ファイルは上書きしません。
