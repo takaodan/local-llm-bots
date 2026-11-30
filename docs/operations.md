@@ -19,13 +19,21 @@ bash scripts/install-worker-service.sh
 
 ## 開発用API接続
 
+以下の `worker-host` は説明用のSSH接続先エイリアス。各環境のSSH設定に合わせて置き換える。
+
 開発環境では、Windows PowerShellで次の転送を開いておく。転送が閉じるとワーカーはAPI通信で終了し、systemdが10秒後に再起動を試みる。
 
 ```powershell
-ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -R 127.0.0.1:13000:127.0.0.1:3000 ml
+ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -R 127.0.0.1:13000:127.0.0.1:3000 worker-host
 ```
 
-公開環境では `CHABOT_API_URL` に到達可能なHTTPS URLを指定する。Windows側のSSH転送はこの導入スクリプトの管理対象外。
+Windows側のSSH転送はこの導入スクリプトの管理対象外。
+
+## 同一サーバー上の本番API接続
+
+Chabotを `compose.ml.yaml` で同じサーバーに配置する場合、`CHABOT_API_URL=http://127.0.0.1:3000` を設定する。ワーカーはホスト上からAPIへ直接接続するため、開発用のSSH転送は不要。`WORKER_TOKEN` はChabot側の `ML_WORKER_TOKEN` と一致させる。
+
+本番Nginxはワーカー専用APIへの外部アクセスを遮断するため、ブラウザ用のHTTPS URLをワーカーの接続先に指定しない。専用ユーザーやリリース単位の配置へ移行する予定は [本番デプロイの予定構成](production-deployment.md) を参照。
 
 ### 開発環境でポート転送が競合したとき
 
