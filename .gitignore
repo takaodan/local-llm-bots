@@ -4,3 +4,8 @@ __pycache__/
 .env
 .vscode/
 docs/handover-2026-11-23.md
+
+# 検証の実行結果とエディタの一時ファイルを除外
+benchmarks/**/*.jsonl
+*.swp
+*.swo
