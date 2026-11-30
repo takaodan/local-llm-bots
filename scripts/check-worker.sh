@@ -1,16 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-config_dir=$HOME/.config
-env_file=$config_dir/local-llm-bots/chabot.env
-service_name=chabot-ai-worker.service
+environment=${1:-}
+if [[ $# != 1 || ! $environment =~ ^(dev|prod)$ ]]; then
+  echo "使用方法: $0 dev|prod" >&2
+  exit 2
+fi
+service_name=chabot-ai-worker-$environment.service
+if [[ $environment == prod ]]; then
+  if [[ $EUID != 0 ]]; then
+    echo "本番の設定確認は管理者権限で実行してください" >&2
+    exit 1
+  fi
+  env_file=/etc/local-llm-bots/prod.env
+  manager=(systemctl)
+else
+  env_file=$HOME/.config/local-llm-bots/dev.env
+  manager=(systemctl --user)
+fi
 
 if [[ ! -r $env_file ]]; then
   echo "環境設定が読めません: $env_file" >&2
   exit 1
 fi
 
-if ! systemctl --user is-active --quiet "$service_name"; then
+if ! "${manager[@]}" is-active --quiet "$service_name"; then
   echo "$service_name は停止しています" >&2
   exit 1
 fi

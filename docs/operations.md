@@ -1,58 +1,135 @@
-# 解説ワーカーの常駐運用
+# 開発・本番ワーカーの運用
 
-Ubuntu上の `~/projects/local-llm-bots` を対象とする。Python 3.9以降、systemdユーザーサービス、curl、起動済みのOllamaと使用するモデルが必要。
+Ubuntu、Python 3.12以降、systemd、curl、Git、起動済みOllamaを前提とする。本番配置スクリプトはPythonの安全なtar展開機能を使用。ワーカー本体とはPython要件が異なる。実際の秘密値はGitへ追加しない。
 
-依頼の保存から生成・結果表示までの流れは [処理フロー](worker-flow.md) を参照。
+## 構成
 
-## 初回導入
+| 項目 | 開発 | 本番 |
+| --- | --- | --- |
+| systemd | ユーザーサービス `chabot-ai-worker-dev` | システムサービス `chabot-ai-worker-prod` |
+| コード | 開発チェックアウト | `/opt/chabot-ai-worker-prod/current` |
+| 実行ユーザー | 開発ユーザー | 非ログインの `chabot-ai-worker` |
+| 設定 | `~/.config/local-llm-bots/dev.env` | `/etc/local-llm-bots/prod.env` |
+| Chabot API | `http://127.0.0.1:13000` | `http://127.0.0.1:3000` |
+| 起動 | 必要時だけ手動 | 確認後に自動起動を有効化 |
 
-```bash
-cd ~/projects/local-llm-bots
-bash scripts/install-worker-service.sh
-```
+起動前に環境に対応するAPIポート、共有OllamaのURL、トークンの長さを検証し、設定の取り違え時は停止する。トークンは環境ごとに異なる値を用意する。
 
-初回は `~/.config/local-llm-bots/chabot.env` を権限600で作成して終了する。ファイルに `WORKER_TOKEN`（Chabot側と同じ32文字以上の値）を設定し、`CHABOT_API_URL` と `OLLAMA_MODEL` を確認してから同じスクリプトを再実行する。既存の環境ファイルは上書きしない。実トークンはGitへ追加しない。
+Ollamaは `http://127.0.0.1:11434` を共有。APIとトークンを分けることでジョブを分離する。GPU・VRAM・推論待ちは共有されるため、開発時の同時推論は本番の遅延要因になる。操作スクリプトは警告を表示するが、推論の排他制御や本番優先制御は行わない。
 
-2回目の実行でサービスを配置し、systemdへ読み込ませ、有効化して起動する。ログアウト後も継続させる場合は一度 `loginctl enable-linger "$USER"` を実行する。権限や環境によって管理者の設定が必要な場合がある。
+## 開発の導入
 
-サービスの `WorkingDirectory` は `~/projects/local-llm-bots` に固定している。別の場所へ配置する場合はテンプレートと導入スクリプトを合わせて変更する。
-
-## 開発用API接続
-
-以下の `worker-host` は説明用のSSH接続先エイリアス。各環境のSSH設定に合わせて置き換える。
-
-開発環境では、Windows PowerShellで次の転送を開いておく。転送が閉じるとワーカーはAPI通信で終了し、systemdが10秒後に再起動を試みる。
-
-```powershell
-ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -N -R 127.0.0.1:13000:127.0.0.1:3000 worker-host
-```
-
-Windows側のSSH転送はこの導入スクリプトの管理対象外。
-
-## 同一サーバー上の本番API接続
-
-Chabotを `compose.ml.yaml` で同じサーバーに配置する場合、`CHABOT_API_URL=http://127.0.0.1:3000` を設定する。ワーカーはホスト上からAPIへ直接接続するため、開発用のSSH転送は不要。`WORKER_TOKEN` はChabot側の `ML_WORKER_TOKEN` と一致させる。
-
-本番Nginxはワーカー専用APIへの外部アクセスを遮断するため、ブラウザ用のHTTPS URLをワーカーの接続先に指定しない。専用ユーザーやリリース単位の配置へ移行する予定は [本番デプロイの予定構成](production-deployment.md) を参照。
-
-### 開発環境でポート転送が競合したとき
-
-`127.0.0.1:13000` が待ち受け中でも `/api/health` がタイムアウトし、ワーカーがAPI通信エラーで再起動を繰り返す場合は、VS Code Dev Containerのポート転送設定と上記のSSH転送が競合していないか確認する。今回、VS Code側の転送を手動停止しても設定情報が残り、Dev Containerをリビルドすると競合が解消した。転送方法を1つに揃え、Dev Containerをリビルドした後に `bash scripts/check-worker.sh` で接続を再確認する。
-
-## 確認と運用
-
-チェックには指定モデルの導入有無も含む。モデルのロードや生成は行わない。
-
-`python3 -m local_llm_bots.explain --stats "質問本文"` で生成を診断できる。本文は標準出力、モデル・判定モード・終了理由・総時間とロード時間（ナノ秒）・入力と出力のトークン数はJSONで標準エラーへ表示する。
+開発チェックアウトで通常ユーザーとして実行する。特殊文字や空白を含む配置先は未対応。
 
 ```bash
-bash scripts/check-worker.sh
-systemctl --user status chabot-ai-worker.service
-journalctl --user -u chabot-ai-worker.service -n 30 --no-pager
+./scripts/install-worker-service.sh dev
+# ~/.config/local-llm-bots/dev.env に開発専用トークンとモデルを設定
+./scripts/manage-worker.sh dev start
+./scripts/check-worker.sh dev
 ```
 
-チェックはサービスがactiveであること、Chabotの `/api/health` とOllamaの `/api/tags` に接続できることを確認する。ジョブの取得、モデルによる生成、結果提出までは確認しない。導入後や更新後は、画面からテスト依頼を作り、本人向け結果が `succeeded` になることも確認する。常駐中に `--once` を実行すると、同じキューを取得する別ワーカーになる。
+導入だけでは起動・自動起動しない。開発APIのSSH転送が必要な場合は、開発端末から次を実行する。`worker-host` は接続先のプレースホルダー。
 
-環境ファイルを変更したら `systemctl --user restart chabot-ai-worker.service` で反映する。テンプレートを変更したら、処理中のジョブがないことを確認してから導入スクリプトを再実行する。スクリプトは既存サービスを再起動する。
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -R 127.0.0.1:13000:127.0.0.1:3000 worker-host
+```
 
-停止は `systemctl --user stop chabot-ai-worker.service`、再開は `systemctl --user start chabot-ai-worker.service`。常駐を解除する場合は `systemctl --user disable --now chabot-ai-worker.service` を使う。lingerは他のユーザーサービスにも影響するため、この操作では変更しない。
+開発終了時は `./scripts/manage-worker.sh dev stop` を実行する。生成中の停止はジョブを中断するため、処理終了を待つ。HTTP要求の中断後もOllama側の処理がすぐ終了するとは限らない。
+
+## 本番の初回導入と旧構成からの移行
+
+以下は管理者がレビュー済みのスクリプトで実施する移行手順。配置と設定準備だけでは稼働サービスを変更しない。コミット版を配置する場合はmainへマージしてから取得する。リリース前の確認には以下の `--local` を使用できる。
+
+```bash
+git fetch origin
+sudo ./scripts/install-worker-service.sh prod
+```
+
+新規導入では `/etc/local-llm-bots/prod.env` に本番トークンとモデルを設定する。`CHABOT_API_URL` は本番APIの3000番、`OLLAMA_URL` は共有Ollamaの11434番に固定。本番Nginxはワーカー専用APIを遮断するため、公開HTTPS URLは指定しない。
+
+既存構成からの移行では、初回だけ旧設定をコピーして認証情報を保持する。以下は既存の `prod.env` を置き換えるため、両ファイルの内容を確認してから実行する。秘密値をターミナルやログへ出力しない。
+
+```bash
+sudo install -o root -g root -m 600 \
+  ~/.config/local-llm-bots/chabot.env /etc/local-llm-bots/prod.env
+```
+
+処理中ジョブの完了を確認し、旧ユーザーサービスと開発ワーカーを停止する。旧構成で使っていた開発チェックアウトを更新する間も稼働コードが変わるため、移行時はコード更新前に旧サービスを停止する。
+
+```bash
+systemctl --user disable --now chabot-ai-worker.service
+# 開発サービスを導入済みの場合
+./scripts/manage-worker.sh dev stop
+```
+
+新しい本番コードを配置する。`<commit>` はCI成功とmainへの取り込みを確認した40桁のコミットID、`<repo>` は取得済みリポジトリの絶対パス。スクリプトはローカルの `origin/main` への包含を検証するが、CI結果やリモートの鮮度は検証しない。
+
+```bash
+sudo ./scripts/deploy-worker-prod.sh prod <commit> <repo>
+sudo ./scripts/check-worker.sh prod
+./scripts/manage-worker.sh prod enable
+```
+
+`check-worker.sh` はサービス、API、Ollama、モデルの導入を検査。ジョブ生成までは実施しないため、最後にWebから解説を1件依頼して完了を確認する。新規導入で旧サービスがない場合は、その停止操作は不要。
+
+## 更新・切り戻し
+
+本番の配置先はroot所有で、ワーカーと通常ユーザーは書き込み不可。`.git`を含めず、モデル・設定もコードとは別に保持する。本番フォルダで `git pull` は行わない。
+
+1. 開発チェックアウトでリモートを取得し、CI成功済みのmainコミットを選択。
+2. 開発ワーカーを止め、本番の処理中ジョブが終わるのを確認。
+3. `readlink /opt/chabot-ai-worker-prod/current` で現在のコミットを記録。
+4. `sudo ./scripts/deploy-worker-prod.sh prod <commit> <repo>` で更新。
+5. 本番の疎通確認とWebからの解説依頼を確認。
+
+配置中も旧コードを保持し、停止後に `current` を原子的に置換する。起動失敗時は直前の配置への復旧を試行。起動後のAPI認証失敗や生成失敗までは自動復旧しない。その場合は直前のコミットを同じ配置コマンドで指定して戻す。旧版もmainに含まれている必要がある。`current` はrootだけが更新できるが、管理者の誤操作を完全に防ぐものではない。
+
+## 状態・ログ・モデル変更
+
+```bash
+./scripts/manage-worker.sh dev status
+./scripts/manage-worker.sh prod logs
+```
+
+モデル変更時は対象環境の設定ファイルだけを編集し、`manage-worker.sh dev|prod restart` で反映。取得・スキャン・品質検証は設定変更前に実施する。異なるモデルを使うとロード切り替えやメモリ消費が増えるため、小容量GPUでは同じモデルを基本とする。
+
+旧環境の設定・サービスは復旧のため保持し、移行後に不要と確認できた段階で整理する。専用ユーザーやCDの方針は [本番構成](production-deployment.md) を参照。
+
+## 未コミットコードでの本番確認
+
+リモート取得やcommitなしで、MLサーバー上の開発コードを本番へコピーする。
+
+```bash
+sudo ./scripts/deploy-worker-prod.sh prod --local "$PWD"
+sudo ./scripts/check-worker.sh prod
+```
+
+コピー元は指定リポジトリの `local_llm_bots/`。Pythonファイルだけをコピーし、キャッシュ・設定・モデル・Git情報は含めない。リンクは拒否する。配置先は `/opt/chabot-ai-worker-prod/releases/local-<日時>/` で、ファイルのハッシュを `release.json` に保存する。編集を止めた状態でコピーし、コピー中にソースを変更しない。コピー完了後の開発側編集は配置済みコードへ影響しない。
+
+本番設定は既存の `prod.env` を保持。配置後に本番サービスを再起動するため、処理中ジョブの完了を先に確認する。配置前は旧ワーカーと開発ワーカーを停止。配置が完了したら開発ワーカーを起動し、2系統を確認できる。本番DBへ接続するため、画面での確認操作も本番データに反映される。
+
+### 2ワーカー・2ブラウザの確認
+
+1. 初回導入手順で本番サービスと `prod.env`、開発サービスと `dev.env` を準備。APIのポートとトークンを環境別に設定。
+2. 旧サービスを停止・自動起動解除し、上記 `--local` で本番を配置・起動。
+3. 開発端末からAPI用SSH転送を開き、`./scripts/manage-worker.sh dev start` と `./scripts/check-worker.sh dev` を実行。
+4. 本番の `sudo ./scripts/check-worker.sh prod` も成功することを確認。
+5. 開発ブラウザの通常の開発URLから解説を依頼し、開発ログだけで処理されることを確認。
+6. 生成終了後、本番ブラウザのSSH転送経由HTTPSから解説を依頼し、本番ログだけで処理されることを確認。
+7. 終了後は開発ワーカーを停止。旧サービスを再起動しない。
+
+ログは `./scripts/manage-worker.sh dev logs` と `./scripts/manage-worker.sh prod logs` で分けて確認する。GPUは共有のため、ブラウザからの生成依頼は順番に行う。モデルも同じものを指定するとロード切り替えを減らせる。
+
+ローカル配置版へ戻す場合は、処理終了後に本番を停止し、rootで `current` を保持済みのリリースへ原子的に付け替えて起動する。現時点ではローカル配置版を選ぶ専用rollbackコマンドは未実装。
+
+## 2026-11-30の動作確認
+
+- 開発・本番の両サービスが同時に稼働し、それぞれのジョブ処理終了を確認
+- 開発・本番のブラウザ、およびPC・モバイルでAI回答の表示を確認
+- Windowsからの開発API用13000番転送で認証成功を確認
+- 切り分け用13001・13002番の待ち受け終了を確認
+
+開発側の401は、MLへ接続したVS CodeがWindowsの3000番を本番APIへ転送していたことが原因。該当転送の停止後、開発ワーカーが復旧した。Windowsの3000番を開発API用に保ち、MLへのVS Code接続で3000番転送を復元しない。
+
+本番サービスの自動起動は検証時点で無効。必要な場合は `./scripts/manage-worker.sh prod enable` で別途有効化する。稼働中であることと自動起動の有効化は別の状態として確認する。

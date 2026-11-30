@@ -1,0 +1,16 @@
+[Unit]
+Description=Chabot development AI worker
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_DIR@
+EnvironmentFile=%h/.config/local-llm-bots/dev.env
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/usr/bin/python3 -m local_llm_bots.worker.preflight dev
+ExecStart=/usr/bin/python3 -m local_llm_bots.worker
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
