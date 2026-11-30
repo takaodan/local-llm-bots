@@ -100,3 +100,15 @@ python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" \
 このスクリプトは依存を増やさないGemini REST APIを使います。既存のOpenAIクライアントを使う場合は、Geminiの [OpenAI互換API](https://aistudio.google.com/docs/openai) も利用できます。評価スコアは自動採点の参考値として扱ってください。
 
 回答は `benchmarks/<モデル名>/` に開始日時付きで自動保存し、採点結果も同じディレクトリへ保存します。保存先は標準エラーに表示します。既存ファイルは上書きしません。
+
+## 開発・本番ワーカー
+
+導入・確認スクリプトは `dev` または `prod` の指定が必須です。開発はユーザーサービス、本番は専用ユーザーのシステムサービスとして分離し、Ollamaは共有します。
+
+```bash
+./scripts/install-worker-service.sh dev
+./scripts/manage-worker.sh dev start
+./scripts/check-worker.sh dev
+```
+
+本番の導入と旧サービスからの移行は [運用手順](docs/operations.md) を参照してください。導入スクリプトだけでは本番の起動・切り替えを行いません。
