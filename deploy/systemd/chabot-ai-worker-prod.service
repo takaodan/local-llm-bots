@@ -1,0 +1,26 @@
+[Unit]
+Description=Chabot production AI worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chabot-ai-worker
+Group=chabot-ai-worker
+WorkingDirectory=/opt/chabot-ai-worker-prod/current
+EnvironmentFile=/etc/local-llm-bots/prod.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/usr/bin/python3 -m local_llm_bots.worker.preflight prod
+ExecStart=/usr/bin/python3 -m local_llm_bots.worker
+Restart=on-failure
+RestartSec=10
+# コードとホストの秘密情報への不要な書き込み・アクセスを制限
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
