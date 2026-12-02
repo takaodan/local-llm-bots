@@ -68,7 +68,7 @@ systemctl --user disable --now chabot-ai-worker.service
 ```bash
 sudo ./scripts/deploy-worker-prod.sh prod <commit> <repo>
 sudo ./scripts/check-worker.sh prod
-./scripts/manage-worker.sh prod enable
+sudo ./scripts/manage-worker.sh prod enable
 ```
 
 `check-worker.sh` はサービス、API、Ollama、モデルの導入を検査。ジョブ生成までは実施しないため、最後にWebから解説を1件依頼して完了を確認する。新規導入で旧サービスがない場合は、その停止操作は不要。
@@ -87,12 +87,14 @@ sudo ./scripts/check-worker.sh prod
 
 ## 状態・ログ・モデル変更
 
+本番の管理・確認は呼び出し時に `sudo` を指定する。開発は通常ユーザーで実行し、`sudo` は使用しない。管理スクリプト内部では権限昇格しない。
+
 ```bash
 ./scripts/manage-worker.sh dev status
-./scripts/manage-worker.sh prod logs
+sudo ./scripts/manage-worker.sh prod logs
 ```
 
-モデル変更時は対象環境の設定ファイルだけを編集し、`manage-worker.sh dev|prod restart` で反映。取得・スキャン・品質検証は設定変更前に実施する。異なるモデルを使うとロード切り替えやメモリ消費が増えるため、小容量GPUでは同じモデルを基本とする。
+モデル変更時は対象環境の設定ファイルだけを編集し、開発は `./scripts/manage-worker.sh dev restart`、本番は `sudo ./scripts/manage-worker.sh prod restart` で反映。取得・スキャン・品質検証は設定変更前に実施する。異なるモデルを使うとロード切り替えやメモリ消費が増えるため、小容量GPUでは同じモデルを基本とする。
 
 旧環境の設定・サービスは復旧のため保持し、移行後に不要と確認できた段階で整理する。専用ユーザーやCDの方針は [本番構成](production-deployment.md) を参照。
 
@@ -119,7 +121,7 @@ sudo ./scripts/check-worker.sh prod
 6. 生成終了後、本番ブラウザのSSH転送経由HTTPSから解説を依頼し、本番ログだけで処理されることを確認。
 7. 終了後は開発ワーカーを停止。旧サービスを再起動しない。
 
-ログは `./scripts/manage-worker.sh dev logs` と `./scripts/manage-worker.sh prod logs` で分けて確認する。GPUは共有のため、ブラウザからの生成依頼は順番に行う。モデルも同じものを指定するとロード切り替えを減らせる。
+ログは `./scripts/manage-worker.sh dev logs` と `sudo ./scripts/manage-worker.sh prod logs` で分けて確認する。GPUは共有のため、ブラウザからの生成依頼は順番に行う。モデルも同じものを指定するとロード切り替えを減らせる。
 
 ローカル配置版へ戻す場合は、処理終了後に本番を停止し、rootで `current` を保持済みのリリースへ原子的に付け替えて起動する。現時点ではローカル配置版を選ぶ専用rollbackコマンドは未実装。
 
@@ -132,4 +134,4 @@ sudo ./scripts/check-worker.sh prod
 
 開発側の401は、MLへ接続したVS CodeがWindowsの3000番を本番APIへ転送していたことが原因。該当転送の停止後、開発ワーカーが復旧した。Windowsの3000番を開発API用に保ち、MLへのVS Code接続で3000番転送を復元しない。
 
-本番サービスの自動起動は検証時点で無効。必要な場合は `./scripts/manage-worker.sh prod enable` で別途有効化する。稼働中であることと自動起動の有効化は別の状態として確認する。
+本番サービスの自動起動は検証時点で無効。必要な場合は `sudo ./scripts/manage-worker.sh prod enable` で別途有効化する。稼働中であることと自動起動の有効化は別の状態として確認する。
