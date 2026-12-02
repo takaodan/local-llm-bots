@@ -15,6 +15,11 @@ if [[ $environment == prod ]]; then
   env_file=/etc/local-llm-bots/prod.env
   manager=(systemctl)
 else
+  # 導入・管理スクリプトと同じ実行ユーザーの設定を検査
+  if [[ $EUID == 0 ]]; then
+    echo "開発の確認はsudoを付けず通常ユーザーで実行してください" >&2
+    exit 1
+  fi
   env_file=$HOME/.config/local-llm-bots/dev.env
   manager=(systemctl --user)
 fi

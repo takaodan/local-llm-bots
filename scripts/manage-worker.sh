@@ -13,9 +13,19 @@ if [[ $environment == dev && $action == enable ]]; then
 fi
 service=chabot-ai-worker-$environment.service
 if [[ $environment == prod ]]; then
-  manager=(sudo systemctl)
-  journal=(sudo journalctl)
+  # 本番操作の権限取得を呼び出し元で明示
+  if [[ $EUID != 0 ]]; then
+    echo "本番の操作はsudoを付けて実行してください" >&2
+    exit 1
+  fi
+  manager=(systemctl)
+  journal=(journalctl)
 else
+  # rootのユーザーサービスを誤操作しないよう拒否
+  if [[ $EUID == 0 ]]; then
+    echo "開発の操作はsudoを付けず通常ユーザーで実行してください" >&2
+    exit 1
+  fi
   manager=(systemctl --user)
   journal=(journalctl --user)
   if [[ $action == start || $action == restart ]]; then
