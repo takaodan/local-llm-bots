@@ -33,6 +33,26 @@ def validate_job(value):
         if not isinstance(parent, dict) or type(parent.get("id")) is not int or parent["id"] <= 0:
             raise ValueError("親投稿が不正です")
         _required_string(parent.get("body"), "親投稿本文")
+    if "kind" in value and value["kind"] not in ("explanation", "followup"):
+        raise ValueError("ジョブ種別が不正です")
+    if "schemaVersion" in value and (type(value["schemaVersion"]) is not int or value["schemaVersion"] != 2):
+        raise ValueError("未対応のジョブ形式です")
+    if value.get("schemaVersion") == 2:
+        if value.get("kind") not in ("explanation", "followup"):
+            raise ValueError("ジョブ種別が必要です")
+        if value["kind"] == "followup":
+            _required_string(value.get("question"), "今回の質問")
+        elif value.get("question") is not None:
+            raise ValueError("解説ジョブには質問を指定できません")
+        history = value.get("history")
+        if not isinstance(history, list) or len(history) > 6:
+            raise ValueError("履歴が不正です")
+        for message in history:
+            if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
+                raise ValueError("履歴の役割が不正です")
+            _required_string(message.get("content"), "履歴本文")
+        if not isinstance(value.get("truncation"), dict):
+            raise ValueError("省略情報が不正です")
     try:
         expires = datetime.fromisoformat(value["leaseExpiresAt"].replace("Z", "+00:00"))
     except ValueError as error:
@@ -75,7 +95,7 @@ class WorkerApi:
             raise ApiError("API通信またはJSON応答に失敗しました") from error
 
     def claim(self):
-        value = self._post("/api/bot-worker/jobs/claim", {})
+        value = self._post("/api/bot-worker/jobs/claim", {"schemaVersion": 2})
         return None if value is None else validate_job(value)
 
     def submit(self, job, result):

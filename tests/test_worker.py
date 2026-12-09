@@ -71,6 +71,38 @@ class WorkerTests(unittest.TestCase):
             instructions.append((system["content"], user["content"].replace(question, "")))
         self.assertEqual(instructions[0], instructions[1])
 
+    def test_followup_uses_conversation_prompt(self):
+        value = job()
+        value["parentPost"]["id"] = value["postId"]
+        value["targetPost"]["body"] = "具体例を一つ？"
+        messages = build_messages(value)
+        self.assertIn("追加質問", messages[0]["content"])
+        self.assertIn("過去のAI回答を正しいと決めつけず", messages[0]["content"])
+        self.assertIn("具体例を一つ？", messages[1]["content"])
+        self.assertIn("親の本文", messages[1]["content"])
+        self.assertNotIn("lease-1", str(messages))
+        self.assertNotIn("追加質問", build_messages(value, "explain")[0]["content"])
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_short_preferences_follow_job_context(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "オムライス"}, "done_reason": "stop"}
+        for parent_id, expected in ((42, "followup"), (41, "explain")):
+            with self.subTest(parent_id=parent_id):
+                value = job()
+                value["parentPost"]["id"] = parent_id
+                value["targetPost"]["body"] = "洋食\n\n"
+                result = generate_explanation(value, model="test", ollama_url="", timeout=5, stats=True)
+                self.assertEqual(result["stats"]["mode"], expected)
+                system = generate.call_args.args[0][0]["content"]
+                self.assertEqual("追加質問" in system, expected == "followup")
+
+    def test_regular_reply_keeps_original_prompt(self):
+        value = job()
+        value["targetPost"]["body"] = "具体例を一つ？"
+        self.assertNotIn("追加質問", build_messages(value)[0]["content"])
+
     def test_invalid_job_rejected(self):
         value = job()
         value["targetPost"]["id"] = 99
@@ -92,6 +124,7 @@ class WorkerTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
         self.assertTrue(request.full_url.endswith("/api/bot-worker/jobs/claim"))
+        self.assertEqual(json.loads(request.data), {"schemaVersion": 2})
         urlopen.return_value = Response(b"{}")
         api.submit(claimed, {"status": "succeeded", "body": "解説"})
         request = urlopen.call_args.args[0]
@@ -127,6 +160,43 @@ class WorkerTests(unittest.TestCase):
         self.assertIs(generate.call_args.kwargs["think"], False)
 
     @patch("local_llm_bots.worker.runner.generate")
+    def test_huggingface_qwen_disables_thinking(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "解説文"}}
+        for model in ("hf.co/unsloth/Qwen3.5-9B-GGUF:Q3_K_M",
+                      "hf.co/example/Qwen3-8B-GGUF:Q4_K_M"):
+            with self.subTest(model=model):
+                generate_explanation(job(), model=model, ollama_url="", timeout=90)
+                self.assertIs(generate.call_args.kwargs["think"], False)
+        generate_explanation(job(), model="hf.co/unsloth/Qwen3.5-9B-GGUF:Q3_K_M",
+                             ollama_url="", timeout=90, think=True)
+        self.assertIs(generate.call_args.kwargs["think"], True)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_gemma4_disables_thinking_and_allows_explicit_override(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "解説文"}}
+        for model in ("gemma4:e4b-it-qat", "hf.co/example/gemma4-e4b-GGUF:Q4_0"):
+            with self.subTest(model=model):
+                generate_explanation(job(), model=model, ollama_url="", timeout=90)
+                self.assertIs(generate.call_args.kwargs["think"], False)
+        generate_explanation(job(), model="gemma4:e4b-it-qat", ollama_url="",
+                             timeout=90, think=True)
+        self.assertIs(generate.call_args.kwargs["think"], True)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_other_models_keep_thinking_default(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "解説文"}}
+        for model in ("gemma3:4b", "example/not-qwen3:latest", "qwen30:latest"):
+            with self.subTest(model=model):
+                generate_explanation(job(), model=model, ollama_url="", timeout=90)
+                self.assertIsNone(generate.call_args.kwargs["think"])
+
+    @patch("local_llm_bots.worker.runner.generate")
     def test_explicit_thinking_setting_overrides_qwen_default(self, generate):
         from local_llm_bots.worker.runner import generate_explanation
 
@@ -139,8 +209,10 @@ class WorkerTests(unittest.TestCase):
     def test_truncated_answer_reports_failure(self, generate):
         generate.return_value = {"message": {"content": "途中"}, "done_reason": "length"}
         api = Mock()
-        with patch("sys.stderr", io.StringIO()):
+        with patch("sys.stderr", io.StringIO()) as stderr:
             process_one(api, job(), model="qwen3:8b-q4_K_M", ollama_url="http://localhost:11434", timeout=90)
+        self.assertIn("reason=output_limit", stderr.getvalue())
+        self.assertNotIn("途中", stderr.getvalue())
         self.assertEqual(api.submit.call_args.args[1]["status"], "failed")
 
     @patch("local_llm_bots.worker.runner.generate", side_effect=TimeoutError())
@@ -151,6 +223,19 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(api.submit.call_args.args[1], {
             "status": "failed", "errorCode": "generation_failed",
         })
+
+    @patch("local_llm_bots.worker.runner.generate", side_effect=ValueError("回答本文が空です"))
+    def test_empty_answer_logs_reason(self, generate):
+        with patch("sys.stderr", io.StringIO()) as stderr:
+            process_one(Mock(), job(), model="example", ollama_url="", timeout=90)
+        self.assertIn("reason=empty_content", stderr.getvalue())
+
+    @patch("local_llm_bots.worker.runner.generate", side_effect=ValueError("private input"))
+    def test_unknown_error_does_not_log_private_message(self, generate):
+        with patch("sys.stderr", io.StringIO()) as stderr:
+            process_one(Mock(), job(), model="example", ollama_url="", timeout=90)
+        self.assertIn("reason=invalid_response", stderr.getvalue())
+        self.assertNotIn("private input", stderr.getvalue())
 
     def test_submit_retries_same_result_then_stops(self):
         api = Mock()
