@@ -3,30 +3,45 @@
 import argparse
 from datetime import datetime, timezone
 import os
+import re
 import sys
 import time
 import urllib.error
 
 from ..model.ollama import generate
-from ..model.prompts import build_messages, resolve_mode
+from ..model.prompts import messages_for_mode, resolve_job_mode
 from .api import ApiError, WorkerApi
+from .evaluation_log import evaluation_record
 
 
 def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False,
                          think=None):
-    mode = resolve_mode(job["targetPost"]["body"], mode)
+    mode = resolve_job_mode(job, mode)
     if think is None:
-        # Qwen3系は思考文が出力枠を消費して本文が空になる事例があるため通常は無効化
-        think = False if model.startswith(("qwen3:", "qwen3.5:")) else None
+        # 思考出力による本文の空応答や出力枠の消費を防ぐため通常は無効化
+        # 配布元の名前空間を除き、GGUFのリポジトリ名も系列名として判定
+        model_name = model.rsplit("/", 1)[-1].lower()
+        if re.match(r"^(?:qwen3(?:\.5)?|gemma4)(?:$|[:-])", model_name):
+            think = False
 
-    result = generate(build_messages(job, mode), model=model, base_url=ollama_url,
-                      timeout=timeout,
-                      num_predict=550 if mode == "evaluate" else 350,
-                      temperature=0.2, repeat_penalty=1.1,
-                      think=think)
-    if result.get("done_reason") == "length":
-        raise ValueError("生成が上限で途中終了しました")
-    body = result["message"]["content"].strip()
+    messages = messages_for_mode(job, mode)
+    settings = {"num_ctx": 4096, "num_predict": 350 if mode == "explain" else 550,
+                "temperature": 0.2, "repeat_penalty": 1.1, "think": think,
+                "mode": mode, "timeout": timeout}
+    with evaluation_record(job, model, messages, settings) as record:
+        result = generate(messages, model=model, base_url=ollama_url,
+                          timeout=timeout, num_predict=settings["num_predict"],
+                          temperature=0.2, repeat_penalty=1.1, think=think)
+        record["answer"] = result["message"]["content"]
+        record["metrics"] = {
+            key: result.get(key) for key in (
+                "done_reason", "total_duration", "load_duration",
+                "prompt_eval_duration", "eval_duration", "prompt_eval_count", "eval_count",
+            )
+        }
+        if result.get("done_reason") == "length":
+            raise ValueError("生成が上限で途中終了しました")
+        body = result["message"]["content"].strip()
     explanation = {"status": "succeeded", "body": body}
     if stats:
         # 投稿本文や生成本文を含めず、測定情報だけを返却
@@ -56,7 +71,25 @@ def process_one(api, job, *, model, ollama_url, timeout, fixed_response=None, sl
         if not result["body"].strip():
             raise ValueError("生成本文が空です")
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as error:
-        print(f"生成失敗: {type(error).__name__}", file=sys.stderr)
+        # 既知の固定メッセージだけを記録し、入力や接続情報の混入を防止
+        safe_reasons = {
+            "応答がJSONオブジェクトではありません": "invalid_response",
+            "回答本文の形式が不正です": "invalid_content",
+            "回答本文が空です": "empty_content",
+            "生成が完了していません": "incomplete_generation",
+            "生成が上限で途中終了しました": "output_limit",
+            "生成本文が空です": "empty_content",
+        }
+        reason = "generation_error"
+        if isinstance(error, TimeoutError):
+            reason = "timeout"
+        elif isinstance(error, urllib.error.URLError):
+            reason = "connection_error"
+        elif type(error) is ValueError:
+            reason = safe_reasons.get(str(error), "invalid_response")
+        elif isinstance(error, KeyError):
+            reason = "missing_field"
+        print(f"生成失敗: {type(error).__name__} reason={reason}", file=sys.stderr)
         result = {"status": "failed", "errorCode": "generation_failed"}
     for attempt in range(3):
         if datetime.now(timezone.utc) >= expires:
