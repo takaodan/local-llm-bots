@@ -9,7 +9,7 @@ import time
 import urllib.error
 
 from ..model.ollama import generate
-from ..model.prompts import messages_for_mode, resolve_job_mode
+from ..model.prompts import messages_for_mode, requires_thinking, resolve_job_mode
 from .api import ApiError, WorkerApi
 from .evaluation_log import evaluation_record
 
@@ -18,14 +18,19 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
                          think=None):
     mode = resolve_job_mode(job, mode)
     if think is None:
-        # 思考出力による本文の空応答や出力枠の消費を防ぐため通常は無効化
+        # 思考対応モデルは通常無効化し、推論や厳密制約が必要な依頼のみ有効化
         # 配布元の名前空間を除き、GGUFのリポジトリ名も系列名として判定
         model_name = model.rsplit("/", 1)[-1].lower()
         if re.match(r"^(?:qwen3(?:\.5)?|gemma4)(?:$|[:-])", model_name):
-            think = False
+            think = requires_thinking(job, mode)
 
     messages = messages_for_mode(job, mode)
-    settings = {"num_ctx": 4096, "num_predict": 350 if mode == "explain" else 550,
+    # 思考出力もnum_predictを消費するため、有効時は本文用の枠を確保
+    if think is True:
+        num_predict = 2048
+    else:
+        num_predict = 350 if mode == "explain" else 550
+    settings = {"num_ctx": 4096, "num_predict": num_predict,
                 "temperature": 0.2, "repeat_penalty": 1.1, "think": think,
                 "mode": mode, "timeout": timeout}
     with evaluation_record(job, model, messages, settings) as record:
