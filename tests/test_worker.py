@@ -185,6 +185,131 @@ class WorkerTests(unittest.TestCase):
         generate_explanation(job(), model="gemma4:e4b-it-qat", ollama_url="",
                              timeout=90, think=True)
         self.assertIs(generate.call_args.kwargs["think"], True)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 2048)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_short_requests_and_report_routing(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "回答"}}
+        cases = [
+            ("理由を説明してください。これは昨日届いた依頼文です。", "explain"),
+            ("理由を説明してください。昨日届いた依頼です。回答は6行以内。", "explain"),
+            ("1001は素数か、根拠を1行で提示", "evaluate"),
+            ("90以上110以下の素数を列挙", "evaluate"),
+            ("理由を説明してください。回答は1行以内にしてください。", "evaluate"),
+        ]
+        for body, mode in cases:
+            with self.subTest(body=body):
+                request = job()
+                request["parentPost"] = None
+                request["targetPost"]["body"] = body
+                result = generate_explanation(request, model="gemma4:e4b-it-qat",
+                                              ollama_url="", timeout=90, stats=True)
+                self.assertEqual(result["stats"]["mode"], mode)
+                self.assertIs(generate.call_args.kwargs["think"], False)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_gemma4_enables_thinking_only_for_reasoning_or_code_requests(self, generate):
+        from local_llm_bots.worker.runner import generate_explanation
+
+        generate.return_value = {"message": {"content": "回答"}}
+
+        # 数学証明・厳密な行数制約はevaluateかつthink=True、num_predict=2048
+        proof_job = job()
+        proof_job["parentPost"] = None
+        proof_job["targetPost"]["body"] = (
+            "4で割ると3余る素数が無限に存在することを証明してください。"
+            "証明は6行以内にしてください。"
+        )
+        result = generate_explanation(proof_job, model="gemma4:e4b-it-qat",
+                                      ollama_url="", timeout=90, stats=True)
+        self.assertEqual(result["stats"]["mode"], "evaluate")
+        self.assertIs(generate.call_args.kwargs["think"], True)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 2048)
+
+        # コードブロック付きの解説依頼もevaluateかつthink=True
+        code_job = job()
+        code_job["parentPost"] = None
+        code_job["targetPost"]["body"] = "```python\ndef f(x):\n    return x / 0\n```\nこのコードを解説してください。"
+        result = generate_explanation(code_job, model="gemma4:e4b-it-qat",
+                                      ollama_url="", timeout=90, stats=True)
+        self.assertEqual(result["stats"]["mode"], "evaluate")
+        self.assertIs(generate.call_args.kwargs["think"], True)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 2048)
+
+        # コードのみの投稿はexplainのままthink=False、num_predict=350
+        code_only_job = job()
+        code_only_job["parentPost"] = None
+        code_only_job["targetPost"]["body"] = "```python\nprint('hello')\n```"
+        result = generate_explanation(code_only_job, model="gemma4:e4b-it-qat",
+                                      ollama_url="", timeout=90, stats=True)
+        self.assertEqual(result["stats"]["mode"], "explain")
+        self.assertIs(generate.call_args.kwargs["think"], False)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 350)
+
+        # 軽い一般質問はevaluateのままthink=False、num_predict=550
+        casual_job = job()
+        casual_job["parentPost"] = None
+        casual_job["targetPost"]["body"] = "今日の晩御飯なにがいい？"
+        result = generate_explanation(casual_job, model="gemma4:e4b-it-qat",
+                                      ollama_url="", timeout=90, stats=True)
+        self.assertEqual(result["stats"]["mode"], "evaluate")
+        self.assertIs(generate.call_args.kwargs["think"], False)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 550)
+
+        # 明示的なthink=False指定は自動判定を上書き
+        generate_explanation(proof_job, model="gemma4:e4b-it-qat",
+                             ollama_url="", timeout=90, think=False)
+        self.assertIs(generate.call_args.kwargs["think"], False)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 550)
+
+        # 構造化フォーマット指定とコード作成・バグ原因質問もevaluateかつthink=True
+        for body in (
+            "設定例をYAML形式で作成してください。",
+            "メリットを箇条書きで3つ教えてください。",
+            "CSVを集計するスクリプトを書いてください。",
+            "このバグの原因を教えてください。",
+        ):
+            with self.subTest(body=body):
+                req = job()
+                req["parentPost"] = None
+                req["targetPost"]["body"] = body
+                result = generate_explanation(req, model="gemma4:e4b-it-qat",
+                                              ollama_url="", timeout=90, stats=True)
+                self.assertEqual(result["stats"]["mode"], "evaluate")
+                self.assertIs(generate.call_args.kwargs["think"], True)
+                self.assertEqual(generate.call_args.kwargs["num_predict"], 2048)
+
+        # schemaVersion=2のfollowupはコード投稿+原因質問のみthink=True、通常followupはFalse
+        for target_body, question, expected_think, expected_predict in (
+            ("```python\nx = 1 / 0\n```", "なぜここでエラーになるの？", True, 2048),
+            ("通常の投稿本文", "具体例を一つ教えてください", False, 550),
+        ):
+            with self.subTest(question=question):
+                followup_job = {
+                    "schemaVersion": 2,
+                    "jobId": "job-followup",
+                    "leaseToken": "lease-1",
+                    "leaseExpiresAt": "2099-01-01T00:00:00Z",
+                    "roomId": 1,
+                    "postId": 42,
+                    "kind": "followup",
+                    "targetPost": {"id": 42, "body": target_body},
+                    "parentPost": None,
+                    "question": question,
+                    "history": [],
+                    "truncation": {
+                        "targetPost": {"originalBytes": 10, "retainedBytes": 10, "omitted": False, "cut": None},
+                        "parentPost": None,
+                        "history": {"omittedMessages": 0, "messages": []},
+                    },
+                }
+                result = generate_explanation(followup_job, model="gemma4:e4b-it-qat",
+                                              ollama_url="", timeout=90, stats=True)
+                self.assertEqual(result["stats"]["mode"], "followup")
+                self.assertIs(generate.call_args.kwargs["think"], expected_think)
+                self.assertEqual(generate.call_args.kwargs["num_predict"], expected_predict)
 
     @patch("local_llm_bots.worker.runner.generate")
     def test_other_models_keep_thinking_default(self, generate):
