@@ -8,8 +8,11 @@ def validate_environment(environment, values):
     port = {"dev": 13000, "prod": 3000}[environment]
     if values.get("CHABOT_API_URL") != f"http://127.0.0.1:{port}":
         raise ValueError("環境に対応するChabot APIの接続先を設定してください")
-    if values.get("OLLAMA_URL") != "http://127.0.0.1:11434":
-        raise ValueError("共有Ollamaの接続先を設定してください")
+    allowed_urls = {"http://127.0.0.1:11434"}
+    if environment == "dev":
+        allowed_urls.add("http://127.0.0.1:11435")
+    if values.get("OLLAMA_URL") not in allowed_urls:
+        raise ValueError("環境に対応するOllamaの接続先を設定してください")
     if len(values.get("WORKER_TOKEN", "")) < 32:
         raise ValueError("32文字以上の環境専用トークンを設定してください")
 
