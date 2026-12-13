@@ -15,6 +15,11 @@ class WorkerPreflightTests(unittest.TestCase):
         validate_environment("dev", self.settings(13000))
         validate_environment("prod", self.settings(3000))
 
+    def test_dev_accepts_dedicated_ollama(self):
+        values = self.settings(13000)
+        values["OLLAMA_URL"] = "http://127.0.0.1:11435"
+        validate_environment("dev", values)
+
     def test_swapped_api_is_rejected(self):
         with self.assertRaises(ValueError):
             validate_environment("dev", self.settings(3000))
