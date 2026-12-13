@@ -29,6 +29,30 @@ GTX 1060 6GB + Gemma 4 E4B IT QAT の運用限界と設計指針
 | 入力を上限ギリギリまで使えるか | 残り 7 トークンでは全条件で途中切れ。上限超過では正常終了でも誤答した | 送信前に出力枠を確保し、省略した箇所を記録する |
 | 待ち時間はどれくらい増えるか | 約 7,600 入力で推論 12 秒、約 15,800 入力で 28 秒 | ロード・入力処理・回答生成を分けて計測する |
 
+### 適用する設定パラメータ（Ollama 側・ワーカー側）
+
+| 対象 | 環境変数 | 推奨値（開発検証） | 役割 |
+| --- | --- | --- | --- |
+| **Ollama 側** | `OLLAMA_FLASH_ATTENTION` | `1` | Flash Attention を有効化 |
+| **Ollama 側** | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | KV キャッシュを 8 bit 量子化し VRAM 増を抑制 |
+| **Ollama 側** | `OLLAMA_NUM_PARALLEL` | `1` | 並列推論を 1 に制限し VRAM 消費を安定化 |
+| **Ollama 側** | `OLLAMA_KEEP_ALIVE` | `-1` | モデルを常駐させてロード待ちを回避 |
+| **ワーカー側** | `OLLAMA_NUM_CTX` | `8192`（長文向け `16384`） | Ollama リクエスト時の `options.num_ctx`（未指定時は `4096`） |
+| **ワーカー側** | `OLLAMA_MODEL` | `gemma4:e4b-it-qat` | 使用するモデル |
+| **ワーカー側** | `OLLAMA_URL` | `http://127.0.0.1:11434` | 接続先 Ollama（開発専用インスタンスは `11435` も許可） |
+
+Ollama の systemd override 例（`/etc/systemd/system/ollama.service.d/override.conf`）:
+
+```ini
+[Service]
+Environment="OLLAMA_KEEP_ALIVE=-1"
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+Environment="OLLAMA_NUM_PARALLEL=1"
+```
+
+※ 本番環境への反映は、開発環境での結合試験完了後に `docs/server-setup.md` および `deploy/worker-prod.env.example` へ展開する。
+
 ### 試験時の共通条件
 - モデル: `gemma4:e4b-it-qat`（Flash Attention 有効、KV キャッシュ `q8_0`）
 - コンテキスト: 通常設定は 4,096。8,192 と 16,384 は試験リクエスト側で指定
