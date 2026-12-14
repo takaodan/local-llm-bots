@@ -7,7 +7,7 @@ import urllib.error
 
 from local_llm_bots.worker.api import ApiError, WorkerApi, validate_job
 from local_llm_bots.model.prompts import build_messages
-from local_llm_bots.worker.runner import process_one
+from local_llm_bots.worker.runner import fit_context, generate_explanation, process_one
 
 
 def job():
@@ -27,6 +27,41 @@ class Response(io.BytesIO):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_context_protects_question_and_source(self):
+        messages = [{"role": role, "content": body} for role, body in [
+            ("system", "指示"), ("user", "原文"), ("user", "古い質問" * 300),
+            ("assistant", "古い回答"), ("user", "今回の質問"),
+        ]]
+        fitted = fit_context(messages, 1500, 1024)
+        self.assertEqual(fitted[1:], [messages[1], messages[-1]])
+        self.assertIn("省略", fitted[0]["content"])
+        with self.assertRaisesRegex(ValueError, "コンテキスト"):
+            fit_context(messages, 1100, 1024)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_retry_preserves_format_and_sums_cost(self, generate):
+        generate.side_effect = [
+            {"message": {"content": "途中"}, "done_reason": "length", "total_duration": 100},
+            {"message": {"content": "```json\n{}\n```"}, "done_reason": "stop", "total_duration": 30},
+        ]
+        value = dict(job(), schemaVersion=2, kind="followup", history=[],
+                     question="JSON形式だけで回答してください", truncation={})
+        answer = generate_explanation(value, model="gemma4", ollama_url="", timeout=90,
+                                      think=False, stats=True)
+        self.assertEqual(answer["body"], "{}")
+        self.assertEqual(answer["stats"]["total_duration"], 130)
+        self.assertEqual(answer["stats"]["attempt_count"], 2)
+        self.assertIn("指定された形式", generate.call_args.args[0][0]["content"])
+        self.assertEqual(generate.call_args.args[0][-1]["content"], value["question"])
+        self.assertIs(generate.call_args.kwargs["think"], False)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_thinking_retry_requires_room_for_answer(self, generate):
+        generate.return_value = {"message": {"content": ""}, "done_reason": "length"}
+        with self.assertRaisesRegex(ValueError, "上限"):
+            generate_explanation(job(), model="gemma4", ollama_url="", timeout=30, think=True)
+        self.assertEqual(generate.call_count, 1)
+
     def test_input_contains_only_claimed_posts(self):
         messages = build_messages(validate_job(job()))
         self.assertEqual([item["role"] for item in messages], ["system", "user"])
@@ -117,6 +152,28 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(resolve_mode("この結果は確か。"), "explain")
 
     @patch("local_llm_bots.worker.api.urllib.request.urlopen")
+    def test_claim_followup_history_limit(self, urlopen):
+        api = WorkerApi("http://localhost", "secret")
+        history = [
+            {"role": role, "content": f"発言{index}"}
+            for index, role in enumerate(["user", "assistant"] * 7)
+        ]
+        value = dict(job(), schemaVersion=2, kind="followup", truncation={},
+                     question="最初の方式と比較して")
+        for count in (6, 12):
+            with self.subTest(count=count):
+                value["history"] = history[:count]
+                urlopen.return_value = Response(json.dumps(value).encode())
+                messages = build_messages(api.claim())
+                self.assertEqual(messages[2:-1], history[:count])
+                self.assertEqual(messages[-1], {"role": "user", "content": value["question"]})
+
+        value["history"] = history[:13]
+        urlopen.return_value = Response(json.dumps(value).encode())
+        with self.assertRaisesRegex(ValueError, "履歴が不正"):
+            api.claim()
+
+    @patch("local_llm_bots.worker.api.urllib.request.urlopen")
     def test_claim_and_submit_contract(self, urlopen):
         urlopen.return_value = Response(json.dumps(job()).encode())
         api = WorkerApi("http://127.0.0.1:3000", "secret")
@@ -124,7 +181,9 @@ class WorkerTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
         self.assertTrue(request.full_url.endswith("/api/bot-worker/jobs/claim"))
-        self.assertEqual(json.loads(request.data), {"schemaVersion": 2})
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(request.data), {"schemaVersion": 2, "maxHistoryMessages": 12})
         urlopen.return_value = Response(b"{}")
         api.submit(claimed, {"status": "succeeded", "body": "解説"})
         request = urlopen.call_args.args[0]
@@ -238,7 +297,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIs(generate.call_args.kwargs["think"], True)
         self.assertEqual(generate.call_args.kwargs["num_predict"], 2048)
 
-        # コードのみの投稿はexplainのままthink=False、num_predict=350
+        # コードのみの投稿はexplainのままthink=False、num_predict=1024
         code_only_job = job()
         code_only_job["parentPost"] = None
         code_only_job["targetPost"]["body"] = "```python\nprint('hello')\n```"
@@ -246,7 +305,7 @@ class WorkerTests(unittest.TestCase):
                                       ollama_url="", timeout=90, stats=True)
         self.assertEqual(result["stats"]["mode"], "explain")
         self.assertIs(generate.call_args.kwargs["think"], False)
-        self.assertEqual(generate.call_args.kwargs["num_predict"], 350)
+        self.assertEqual(generate.call_args.kwargs["num_predict"], 1024)
 
         # 軽い一般質問はevaluateのままthink=False、num_predict=550
         casual_job = job()
@@ -284,7 +343,7 @@ class WorkerTests(unittest.TestCase):
         # schemaVersion=2のfollowupはコード投稿+原因質問のみthink=True、通常followupはFalse
         for target_body, question, expected_think, expected_predict in (
             ("```python\nx = 1 / 0\n```", "なぜここでエラーになるの？", True, 2048),
-            ("通常の投稿本文", "具体例を一つ教えてください", False, 550),
+            ("通常の投稿本文", "具体例を一つ教えてください", False, 1024),
         ):
             with self.subTest(question=question):
                 followup_job = {
@@ -331,11 +390,29 @@ class WorkerTests(unittest.TestCase):
         self.assertIs(generate.call_args.kwargs["think"], True)
 
     @patch("local_llm_bots.worker.runner.generate")
+    def test_long_explanation_retries_with_remaining_time(self, generate):
+        value = job()
+        value["targetPost"]["body"] = "長文" * 600
+        generate.side_effect = [
+            {"message": {"content": "途中"}, "done_reason": "length"},
+            {"message": {"content": "完成"}, "done_reason": "stop"},
+        ]
+        api = Mock()
+        with patch("local_llm_bots.worker.runner.time.monotonic", side_effect=[0, 60]):
+            process_one(api, value, model="gemma4", ollama_url="http://localhost", timeout=90)
+        first, retry = generate.call_args_list
+        self.assertEqual(first.kwargs["num_predict"], 1536)
+        self.assertEqual(retry.kwargs["timeout"], 30)
+        self.assertLess(retry.kwargs["num_predict"], 1536)
+        self.assertEqual(api.submit.call_args.args[1]["body"], "完成")
+
+    @patch("local_llm_bots.worker.runner.generate")
     def test_truncated_answer_reports_failure(self, generate):
         generate.return_value = {"message": {"content": "途中"}, "done_reason": "length"}
         api = Mock()
         with patch("sys.stderr", io.StringIO()) as stderr:
             process_one(api, job(), model="qwen3:8b-q4_K_M", ollama_url="http://localhost:11434", timeout=90)
+        self.assertEqual(generate.call_count, 2)
         self.assertIn("reason=output_limit", stderr.getvalue())
         self.assertNotIn("途中", stderr.getvalue())
         self.assertEqual(api.submit.call_args.args[1]["status"], "failed")
