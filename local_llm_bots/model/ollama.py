@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Optional
 import urllib.request
 
@@ -13,6 +14,7 @@ def generate(
     temperature: Optional[float] = None,
     repeat_penalty: Optional[float] = None,
     think: Optional[bool] = None,
+    allow_empty_on_limit: bool = False,
 ) -> dict:
     """会話履歴を送り、回答と測定情報を返す"""
     payload = {
@@ -20,7 +22,7 @@ def generate(
         "messages": messages,
         "stream": False,
         "options": {
-            "num_ctx": 4096,
+            "num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096")),
             "num_predict": num_predict,
         },
     }
@@ -45,7 +47,7 @@ def generate(
     message = result.get("message")
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
         raise ValueError("回答本文の形式が不正です")
-    if not message["content"].strip():
+    if not message["content"].strip() and not (allow_empty_on_limit and result.get("done_reason") == "length"):
         raise ValueError("回答本文が空です")
     if result.get("done") is not True:
         raise ValueError("生成が完了していません")

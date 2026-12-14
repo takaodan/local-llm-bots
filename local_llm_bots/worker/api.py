@@ -6,6 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+MAX_HISTORY_MESSAGES = 12
+
+
 class ApiError(Exception):
     """ワーカー向けAPIの通信・応答エラー。"""
 
@@ -45,7 +48,7 @@ def validate_job(value):
         elif value.get("question") is not None:
             raise ValueError("解説ジョブには質問を指定できません")
         history = value.get("history")
-        if not isinstance(history, list) or len(history) > 6:
+        if not isinstance(history, list) or len(history) > MAX_HISTORY_MESSAGES:
             raise ValueError("履歴が不正です")
         for message in history:
             if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
@@ -95,7 +98,10 @@ class WorkerApi:
             raise ApiError("API通信またはJSON応答に失敗しました") from error
 
     def claim(self):
-        value = self._post("/api/bot-worker/jobs/claim", {"schemaVersion": 2})
+        value = self._post("/api/bot-worker/jobs/claim", {
+            "schemaVersion": 2,
+            "maxHistoryMessages": MAX_HISTORY_MESSAGES,
+        })
         return None if value is None else validate_job(value)
 
     def submit(self, job, result):
