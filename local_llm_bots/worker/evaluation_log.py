@@ -17,6 +17,18 @@ class EvaluationFileHandler(RotatingFileHandler):
         return os.fdopen(descriptor, "a", encoding="utf-8")
 
 
+def _sanitize_messages(messages):
+    sanitized = []
+    for message in messages:
+        if "images" not in message:
+            sanitized.append(message)
+            continue
+        cleaned = {key: value for key, value in message.items() if key != "images"}
+        cleaned["image_count"] = len(message["images"])
+        sanitized.append(cleaned)
+    return sanitized
+
+
 @contextmanager
 def evaluation_record(job, model, messages, settings):
     path = os.getenv("WORKER_EVALUATION_LOG")
@@ -28,7 +40,7 @@ def evaluation_record(job, model, messages, settings):
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "job_id": job.get("jobId"),
         "model": model,
-        "messages": messages,
+        "messages": _sanitize_messages(messages),
         "settings": settings,
     }
     try:
@@ -45,6 +57,8 @@ def evaluation_record(job, model, messages, settings):
     finally:
         record["elapsed_seconds"] = round(time.monotonic() - started, 3)
         try:
+            if "retry_messages" in record:
+                record["retry_messages"] = _sanitize_messages(record["retry_messages"])
             target = Path(path).expanduser()
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             # 新規ファイルを所有者だけが読める権限で作成
