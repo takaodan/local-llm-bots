@@ -26,3 +26,12 @@ Chabotとlocal-llm-botsで共有する契約。ワーカーの新形式対応を
 ## 取得時のネゴシエーション
 
 新ワーカーはclaimのJSONにschemaVersion=2を指定する。指定のない旧ワーカーには旧追加質問形式を返す。新ワーカーもschemaVersionのない旧サーバー応答を受け付ける。移行期間は旧形式と新形式が混在できる。
+
+画像対応ワーカーはclaimのJSONに `supportsImages: true` を指定する。
+
+## 画像添付の拡張
+
+- `targetPost` および `parentPost` に `images` 配列（1投稿あたり最大2件）を含められる。各要素は `id`（必須）と任意の `mimeType`（`image/webp` / `image/png` / `image/jpeg`）・`width`・`height`・`sizeBytes` を持つ。
+- `images` が1件以上ある投稿では `body` に空文字または `null` を許容する。`history` には画像を含めない。
+- ワーカーは `GET /api/bot-worker/jobs/{jobId}/images/{imageId}`（`Authorization: Bearer <token>`）から画像バイナリを取得し、メモリ上でのみBase64化して推論に使う。ローカルディスクや評価ログへ画像本体を保存しない。
+- 追加質問（`followup`）時も、履歴へ画像を重複させず元投稿のコンテキストメッセージにのみ1回添付する。
