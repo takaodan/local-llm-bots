@@ -1,8 +1,9 @@
 """解説ジョブを取得し、Ollamaの完成結果をAPIへ返す。"""
 
 import argparse
-import json
+import base64
 from datetime import datetime, timezone
+import json
 import os
 import re
 import sys
@@ -10,9 +11,12 @@ import time
 import urllib.error
 
 from ..model.ollama import generate
-from ..model.prompts import messages_for_mode, requires_thinking, resolve_job_mode
+from ..model.prompts import attach_images, messages_for_mode, requires_thinking, resolve_job_mode
 from .api import ApiError, WorkerApi
 from .evaluation_log import evaluation_record
+
+# 実測(512x384で+90, 1280x720で+407)に対し安全側の見積もりを確保
+IMAGE_TOKEN_BUDGET = 768
 
 
 def output_limit(mode, body, think):
@@ -28,15 +32,15 @@ def output_limit(mode, body, think):
     return 1024
 
 
-def fit_context(messages, context, output):
+def fit_context(messages, context, output, image_count=0):
     # トークナイザー非依存の概算。日本語は1文字、その他はUTF-8バイト数で見積もり
     def cost(message):
         text = message["content"]
         compact = re.sub(r"[ぁ-ゖァ-ヺ一-龯。、]", "x", text)
         return len(compact.encode("utf-8")) + 16
 
-    # テンプレート用の余白を確保し、元投稿・今回の質問を保護
-    remaining = context - output - 128 - sum(map(cost, messages))
+    # テンプレート用の余白と画像消費分を確保し、元投稿・今回の質問を保護
+    remaining = context - output - 128 - (image_count * IMAGE_TOKEN_BUDGET) - sum(map(cost, messages))
     if remaining >= 0:
         return messages
     history = messages[2:-1]
@@ -60,8 +64,23 @@ def aggregate_metrics(attempts):
     return totals
 
 
+def fetch_job_images(api, job):
+    """元投稿・親投稿の添付画像をメモリ上だけで取得し、Base64文字列の配列で返す。"""
+    if api is None:
+        return []
+    encoded = []
+    for post_key in ("targetPost", "parentPost"):
+        post = job.get(post_key)
+        if not isinstance(post, dict):
+            continue
+        for image in post.get("images") or []:
+            raw = api.fetch_image(job["jobId"], image["id"])
+            encoded.append(base64.b64encode(raw).decode("ascii"))
+    return encoded
+
+
 def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False,
-                         think=None):
+                         think=None, image_fetcher=None):
     mode = resolve_job_mode(job, mode)
     if think is None:
         # 思考対応モデルは通常無効化し、推論や厳密制約が必要な依頼のみ有効化
@@ -71,11 +90,13 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
             think = requires_thinking(job, mode)
 
     messages = messages_for_mode(job, mode)
-    num_predict = output_limit(mode, job["targetPost"]["body"], think)
+    target_body = job["targetPost"].get("body") or ""
+    num_predict = output_limit(mode, target_body, think)
+    images_b64 = image_fetcher(job) if image_fetcher is not None else []
     settings = {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096")), "num_predict": num_predict,
                 "temperature": 0.2, "repeat_penalty": 1.1, "think": think,
-                "mode": mode, "timeout": timeout}
-    fitted = fit_context(messages, settings["num_ctx"], num_predict)
+                "mode": mode, "timeout": timeout, "image_count": len(images_b64)}
+    fitted = fit_context(messages, settings["num_ctx"], num_predict, image_count=len(images_b64))
     settings["omitted_history"] = len(messages) - len(fitted)
     messages = fitted
     with evaluation_record(job, model, messages, settings) as record:
@@ -83,7 +104,7 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
         attempts = []
         record["attempts"] = attempts
         for attempt in range(2):
-            result = generate(messages, model=model, base_url=ollama_url,
+            result = generate(attach_images(messages, images_b64), model=model, base_url=ollama_url,
                               timeout=timeout, num_predict=num_predict,
                               temperature=0.2, repeat_penalty=1.1, think=think,
                               allow_empty_on_limit=True)
@@ -115,7 +136,7 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
             if think:
                 instruction += "思考を短くし、回答本文のための余裕を確保してください。"
             messages = [dict(messages[0], content=messages[0]["content"] + instruction), *messages[1:]]
-            messages = fit_context(messages, settings["num_ctx"], num_predict)
+            messages = fit_context(messages, settings["num_ctx"], num_predict, image_count=len(images_b64))
             record["retry_messages"] = messages
         body = result["message"]["content"].strip()
         if mode == "followup" and re.search(r"JSON(?:形式)?(?:だけ|のみ)", job.get("question", ""), re.I):
@@ -152,11 +173,14 @@ def process_one(api, job, *, model, ollama_url, timeout, fixed_response=None, sl
         result = (
             {"status": "succeeded", "body": fixed_response}
             if fixed_response is not None
-            else generate_explanation(job, model=model, ollama_url=ollama_url, timeout=timeout)
+            else generate_explanation(
+                job, model=model, ollama_url=ollama_url, timeout=timeout,
+                image_fetcher=lambda current: fetch_job_images(api, current),
+            )
         )
         if not result["body"].strip():
             raise ValueError("生成本文が空です")
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as error:
+    except (ApiError, urllib.error.URLError, TimeoutError, ValueError, KeyError) as error:
         # 既知の固定メッセージだけを記録し、入力や接続情報の混入を防止
         safe_reasons = {
             "応答がJSONオブジェクトではありません": "invalid_response",
@@ -168,7 +192,9 @@ def process_one(api, job, *, model, ollama_url, timeout, fixed_response=None, sl
             "生成本文が空です": "empty_content",
         }
         reason = "generation_error"
-        if isinstance(error, TimeoutError):
+        if isinstance(error, ApiError):
+            reason = "image_fetch_error"
+        elif isinstance(error, TimeoutError):
             reason = "timeout"
         elif isinstance(error, urllib.error.URLError):
             reason = "connection_error"

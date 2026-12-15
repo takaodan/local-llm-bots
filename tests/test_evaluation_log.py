@@ -36,3 +36,19 @@ class EvaluationLogTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             with evaluation_record({}, "model", [], {}) as record:
                 self.assertEqual(record, {})
+
+    def test_strips_base64_images_from_logged_messages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "evaluation.jsonl"
+            with patch.dict(os.environ, {"WORKER_EVALUATION_LOG": str(path)}):
+                with evaluation_record(
+                    {"jobId": "img-1"},
+                    "model",
+                    [{"role": "user", "content": "質問", "images": ["BASE64_SECRET_PAYLOAD"]}],
+                    {"image_count": 1},
+                ) as record:
+                    record["answer"] = "回答"
+            saved_text = path.read_text()
+            self.assertNotIn("BASE64_SECRET_PAYLOAD", saved_text)
+            saved = json.loads(saved_text)
+            self.assertEqual(saved["messages"][0]["image_count"], 1)

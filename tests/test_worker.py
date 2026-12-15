@@ -183,7 +183,11 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(request.full_url.endswith("/api/bot-worker/jobs/claim"))
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Content-type"), "application/json")
-        self.assertEqual(json.loads(request.data), {"schemaVersion": 2, "maxHistoryMessages": 12})
+        self.assertEqual(json.loads(request.data), {
+            "schemaVersion": 2,
+            "maxHistoryMessages": 12,
+            "supportsImages": True,
+        })
         urlopen.return_value = Response(b"{}")
         api.submit(claimed, {"status": "succeeded", "body": "解説"})
         request = urlopen.call_args.args[0]
@@ -416,6 +420,114 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("reason=output_limit", stderr.getvalue())
         self.assertNotIn("途中", stderr.getvalue())
         self.assertEqual(api.submit.call_args.args[1]["status"], "failed")
+
+    def test_validate_job_image_rules(self):
+        image_only = job()
+        image_only["targetPost"]["body"] = ""
+        image_only["targetPost"]["images"] = [{"id": 101, "mimeType": "image/webp", "width": 800, "height": 600, "sizeBytes": 1024}]
+        self.assertEqual(validate_job(image_only)["targetPost"]["images"][0]["id"], 101)
+
+        too_many = job()
+        too_many["targetPost"]["images"] = [{"id": 1}, {"id": 2}, {"id": 3}]
+        with self.assertRaises(ValueError):
+            validate_job(too_many)
+
+        bad_mime = job()
+        bad_mime["targetPost"]["images"] = [{"id": 1, "mimeType": "image/gif"}]
+        with self.assertRaises(ValueError):
+            validate_job(bad_mime)
+
+    @patch("local_llm_bots.worker.api.urllib.request.urlopen")
+    def test_claim_advertises_images_and_fetch_image(self, urlopen):
+        from local_llm_bots.worker.api import WorkerApi
+
+        response = Mock()
+        response.status = 200
+        response.read.return_value = b"RIFFdemoWEBP"
+        urlopen.return_value.__enter__.return_value = response
+        api = WorkerApi("https://example.test", "secret")
+        with patch("json.load", return_value=None):
+            api.claim()
+        claim_body = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertIs(claim_body["supportsImages"], True)
+
+        data = api.fetch_image("job/1", 101)
+        self.assertEqual(data, b"RIFFdemoWEBP")
+        fetch_req = urlopen.call_args.args[0]
+        self.assertTrue(fetch_req.full_url.endswith("/api/bot-worker/jobs/job%2F1/images/101"))
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_image_posts_and_followup_attach_images_once(self, generate):
+        import base64
+        from local_llm_bots.worker.runner import fit_context
+
+        generate.return_value = {"message": {"content": "画像の説明"}, "done_reason": "stop"}
+        api = Mock()
+        api.fetch_image.return_value = b"webp-bytes"
+
+        # 画像＋質問（「なにこれ？」）
+        question_job = job()
+        question_job["parentPost"] = None
+        question_job["targetPost"]["body"] = "なにこれ？"
+        question_job["targetPost"]["images"] = [{"id": 55, "mimeType": "image/webp"}]
+        process_one(api, question_job, model="gemma4:e4b-it-qat", ollama_url="http://127.0.0.1:11434", timeout=90)
+        sent_messages = generate.call_args.args[0]
+        self.assertEqual(sent_messages[1]["images"], [base64.b64encode(b"webp-bytes").decode("ascii")])
+        self.assertIn("添付画像の内容も踏まえ", sent_messages[1]["content"])
+
+        # 画像のみ（本文空）
+        image_only_job = job()
+        image_only_job["parentPost"] = None
+        image_only_job["targetPost"]["body"] = ""
+        image_only_job["targetPost"]["images"] = [{"id": 56, "mimeType": "image/webp"}]
+        process_one(api, image_only_job, model="gemma4:e4b-it-qat", ollama_url="http://127.0.0.1:11434", timeout=90)
+        self.assertIn("添付された画像の内容を", generate.call_args.args[0][1]["content"])
+
+        # schemaVersion=2のfollowupでは元投稿メッセージ(messages[1])にだけ画像を添付
+        followup_job = {
+            "schemaVersion": 2,
+            "jobId": "job-img-followup",
+            "leaseToken": "lease-1",
+            "leaseExpiresAt": "2099-01-01T00:00:00Z",
+            "roomId": 1,
+            "postId": 42,
+            "kind": "followup",
+            "targetPost": {"id": 42, "body": "なにこれ？", "images": [{"id": 55}]},
+            "parentPost": None,
+            "question": "右上の文字は？",
+            "history": [{"role": "assistant", "content": "案内板です。"}],
+            "truncation": {},
+        }
+        process_one(api, followup_job, model="gemma4:e4b-it-qat", ollama_url="http://127.0.0.1:11434", timeout=90)
+        followup_messages = generate.call_args.args[0]
+        self.assertIn("images", followup_messages[1])
+        self.assertNotIn("images", followup_messages[2])
+        self.assertNotIn("images", followup_messages[3])
+
+        # fit_contextは画像分のトークン予算を差し引く
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "target"},
+            {"role": "user", "content": "old-q " * 40},
+            {"role": "assistant", "content": "old-a " * 40},
+            {"role": "user", "content": "new-q"},
+        ]
+        self.assertEqual(len(fit_context(msgs, 1600, 200, image_count=0)), 5)
+        self.assertLess(len(fit_context(msgs, 1600, 200, image_count=1)), 5)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_image_fetch_failure_reports_failed(self, generate):
+        from local_llm_bots.worker.api import ApiError
+
+        api = Mock()
+        api.fetch_image.side_effect = ApiError("API HTTP 404")
+        img_job = job()
+        img_job["targetPost"]["images"] = [{"id": 99}]
+        with patch("sys.stderr", io.StringIO()) as stderr:
+            process_one(api, img_job, model="gemma4:e4b-it-qat", ollama_url="http://127.0.0.1:11434", timeout=90)
+        generate.assert_not_called()
+        self.assertIn("reason=image_fetch_error", stderr.getvalue())
+        self.assertEqual(api.submit.call_args.args[1], {"status": "failed", "errorCode": "generation_failed"})
 
     @patch("local_llm_bots.worker.runner.generate", side_effect=TimeoutError())
     def test_generation_failure_reports_failure(self, generate):
