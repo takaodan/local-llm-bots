@@ -43,7 +43,7 @@ for line in Path('/etc/local-llm-bots/prod.env').read_text().splitlines():
         values[key] = value
 if len(values.get('WORKER_TOKEN', '')) < 32:
     raise SystemExit('本番トークンを設定してください')
-if values.get('CHABOT_API_URL') != 'http://127.0.0.1:3000':
+if values.get('CHABOT_API_URL') != 'http://127.0.0.1:3001':
     raise SystemExit('本番APIの接続先を確認してください')
 if values.get('OLLAMA_URL') != 'http://127.0.0.1:11434':
     raise SystemExit('共有Ollamaの接続先を確認してください')
