@@ -5,7 +5,7 @@ import os
 
 
 def validate_environment(environment, values):
-    port = {"dev": 13000, "prod": 3000}[environment]
+    port = {"dev": 13000, "prod": 3001}[environment]
     if values.get("CHABOT_API_URL") != f"http://127.0.0.1:{port}":
         raise ValueError("環境に対応するChabot APIの接続先を設定してください")
     allowed_urls = {"http://127.0.0.1:11434"}
