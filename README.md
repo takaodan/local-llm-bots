@@ -1,109 +1,128 @@
 # local-llm-bots
 
-Ollamaとの会話・投稿解説を試すCLIと、解説ジョブを処理するワーカーを含むPythonプロジェクトです。
+**VRAM 6 GB の低スペックサーバーで実用的なローカル LLM 推論基盤を動かす**  
+素の Ollama では扱いづらい「速度・文脈・推論精度」を制御する、単体 CLI／常駐ワーカープロジェクト。
 
-## 構成
+> [!TIP]
+> 👉 **チューニング実測レポート**: [**低スペックサーバーで実用的なローカルLLM推論基盤を動かす**](docs/local-llm-tuning-presentation.md)
+
+### 素の `ollama run` との違い（導入メリット）
+
+とくに **応答速度・長文の文脈維持・推論精度** が大きく向上します。
+
+- **応答速度が大幅に向上**: 通常時は思考を省き **1〜6 秒台** で完結（素の既定は最大 48.8 秒待ち）。
+- **長文・履歴の取りこぼしを解消**: 16K 拡張＋事前トークン予算管理で、履歴 12 件の正答率が **4/8 → 8/8** に向上。
+- **推論・厳密制約の精度が向上**: 証明や制約タスクのみ自動で思考オンへ切替。6 行以内の素数証明を論理破綻なく完結（素の既定は 9 行超過＋破綻）。
+- **回答の完結率・品質が安定**: 出力枠とプロンプトの最適化で完結率 **13/15 → 15/15**、10 問自動採点 **3.97 → 5.00/5**。
+
+---
+
+## なぜ低スペックサーバーでローカル LLM を動かすのか
+
+AI エージェントの普及で、クラウド API のトークン課金は急増しています。
+
+- **トークン消費の爆発**: 履歴・ツール連携・再試行で 1 タスクの消費が数倍〜数十倍に。
+- **ローカルとクラウドの使い分け**: 高頻度な解説・要約は固定費のローカル LLM へ逃がす。
+- **低コスト導入**: 高価な GPU を使わず（GTX 1060 6GB）実用速度を出せば、導入障壁を最小化できる。
+
+| ワークロード | 実行先 | 役割 |
+| --- | --- | --- |
+| 投稿解説・要約・一次判定・社内質問応答 | **ローカル LLM（固定費）** | 高頻度タスクのトークン課金をゼロに抑える |
+| モデル比較の自動採点（LLM-as-a-Judge） | クラウド API（Gemini API 等） | 検証時のみトークンを投入し、評価を効率化 |
+| 高度な設計判断・未知の複雑推論 | クラウド大規模 LLM | 最高精度が必要な場面にコストを集中 |
+
+---
+
+## 実測ハイライト（GeForce GTX 1060 6GB / Ollama）
+
+| 指標 | チューニング前 | チューニング後 | 改善内容 |
+| --- | --- | --- | --- |
+| **GPU 配置率** | 77〜86%（CPU オフロード発生） | **100% GPU（全 43 層）** | 4bit QAT 小型モデル（`gemma4:e4b-it-qat`）選定 |
+| **生成速度** | 13.9〜17.0 tok/s（8B/9B） | **30.0〜30.1 tok/s** | **約 1.8 倍高速化**（短文応答 1.6〜6.0 秒） |
+| **モデルロード待ち** | 7.08〜7.58 秒 | **0.001 秒** | `OLLAMA_KEEP_ALIVE=-1` で全体約 41% 短縮 |
+| **KV キャッシュ消費** | 128 MiB（`f16` / 4K） | **68 MiB（`q8_0` / 4K）** | Flash Attention ＋ `q8_0` で **約 47% 削減** |
+| **コンテキスト長・履歴精度** | 4,096 / 履歴 6 件（正答 4/8） | **8,192〜16,384 / 履歴 12 件（8/8）** | **4 倍拡張**（KV +102 MiB）・全問正答 |
+| **解説の正常完結率** | 13 / 15（上限 350） | **15 / 15（上限 1,024〜1,536）** | 事前トークン予算管理・条件付き Thinking |
+| **自動採点スコア（10 問）** | 3.97 / 5（`gemma3:4b`・旧設定） | **5.00 / 5（`gemma4:e4b-it-qat`・現行）** | Gemini 3.5 Flash-Lite 採点（参考値）＋人手照合 |
+
+> 詳細な計測条件・検証プロセス・境界対策（Silent Truncation 対策等）は [チューニング実測レポート](docs/local-llm-tuning-presentation.md) を参照してください。
+
+---
+
+## システム構成
+
+```mermaid
+flowchart LR
+    API["アプリケーション API / DB"]
+    W["常駐 AI ワーカー<br/>(Python / systemd)"]
+    O["共有 Ollama<br/>(GTX 1060 6GB)"]
+    API <-->|"ジョブ取得・結果提出"| W
+    W <-->|"推論リクエスト<br/>(HTTP /api/chat)"| O
+```
 
 ```text
 local_llm_bots/
-├── model/       Ollama呼び出しと解説用プロンプト
-├── worker/      ジョブAPI通信と処理ループ
-├── cli/         会話・解説を手動で試すCLI
-├── __main__.py  従来の会話CLI起動口
-└── explain.py   従来の解説CLI起動口
-scripts/         単発の接続確認
-tests/           OllamaやジョブAPIを使わないテスト
-docs/            ワーカー仕様と調整記録
+├── model/       Ollama 呼び出しと解説・評価用プロンプト
+├── worker/      ジョブ API 通信、トークン予算管理、処理ループ
+├── cli/         会話・解説を手動で試す CLI
+├── __main__.py  会話 CLI 起動口
+└── explain.py   解説 CLI 起動口
+scripts/         ベンチマーク生成・Gemini 自動採点・サービス管理スクリプト
+tests/           Ollama や外部 API を使わずに実行できるユニットテスト
+docs/            チューニング実測レポート・詳細検証・仕様書・運用手順
 ```
 
-ワーカーの構成とAPI契約案は [仕様書](docs/worker-spec.md)、WSL側へ渡す内容は [接続仕様](docs/chabot-worker-handoff.md)、モデル選択・プロンプト・推論パラメータの調整と積み残しは [調整記録](docs/model-and-inference-tuning.md)、ベンチマーク生成からGemini採点までの再現手順は [評価手順](docs/benchmark-evaluation.md) を参照してください。モデルの学習・評価コードを追加するときは、実行時に使う `model/` と分けて配置します。
+---
 
-## 実行
+## ドキュメント一覧
 
-常駐サービスの導入・確認は [運用手順](docs/operations.md)、本番の配置と実行ユーザーの分離方針は [本番デプロイの予定構成](docs/production-deployment.md) を参照してください。
+| カテゴリ | ドキュメント | 内容 |
+| --- | --- | --- |
+| **総覧** | [低スペックサーバー向けローカル LLM チューニング実測レポート](docs/local-llm-tuning-presentation.md) | 背景・段階的なチューニング・定量成果の全体像 |
+| **詳細検証** | [コンテキスト拡張・KV キャッシュ・境界検証（2026-12-13）](docs/worker-inference-results-20261213.md) | `num_ctx` 16K・`q8_0`・Silent Truncation の実測 |
+| **詳細検証** | [Gemma 4 推論・制約遵守の検証（2026-12-10）](docs/gemma4-reasoning-verification-20261210.md) | 素数の無限性証明（6 行以内）による条件付き Thinking 検証 |
+| **評価手順** | [ローカル LLM のベンチマーク評価](docs/benchmark-evaluation.md) | 10 問生成と Gemini Developer API 自動採点の手順 |
+| **仕様・設計** | [ワーカー仕様](docs/worker-spec.md) / [処理フロー](docs/worker-flow.md) / [接続仕様](docs/chabot-worker-handoff.md) | ジョブ API 契約・入力予算・システム間連携 |
+| **運用・配備** | [運用手順](docs/operations.md) / [本番デプロイ構成](docs/production-deployment.md) | `dev`/`prod` 分離、systemd 常駐管理、疎通確認 |
 
-Python 3.9以降と、起動済みのOllama、`gemma3:4b` モデルが必要です。Pythonの外部パッケージは使いません。
+---
+
+## クイックスタート
+
+Python 3.9 以降と起動済みの Ollama（推奨モデル: `gemma4:e4b-it-qat`、軽量確認用: `gemma3:4b`）があれば、外部パッケージのインストールなしで動作します。
+
+### 1. 対話・単発解説 CLI
 
 ```bash
+# 対話 CLI（/clear で履歴消去、/exit で終了、--debug で送信履歴確認）
 python3 -m local_llm_bots --message "こんにちは"
 python3 -m local_llm_bots
-```
 
-対話モードでは `/clear` で履歴を消去し、`/exit` で終了します。接続先は `--base-url`、モデルは `--model`、タイムアウト秒数は `--timeout` で変更できます。
-
-送信履歴を確認する場合だけ `--debug` を付けます。履歴の本文が標準エラー出力に表示されるため、個人情報を含む会話やログの共有時は注意してください。
-
-## 解説ワーカー
-
-API接続前に解説文体を試す場合は、次のコマンドを使います。通常の会話CLIとは異なり、ワーカーと同じ生成指示を使います。
-
-既定の `--mode auto` は「〜について」「〜を評価して」「〜の技術力は？」などの文末から対象評価を選びます。`--mode evaluate` で対象評価、`--mode explain` で要旨と技術的理由の解説を指定できます。
-
-```bash
+# ワーカーと同じプロンプトで単発解説・評価を確認
 python3 -m local_llm_bots.explain "この投稿は何を述べていますか"
 python3 -m local_llm_bots.explain --parent "親投稿の本文" "対象投稿の本文"
-python3 -m local_llm_bots.explain --model qwen3:8b-q4_K_M "対象投稿の本文"
-python3 -m local_llm_bots.explain --stats "今日の晩御飯なにがいい？"
+python3 -m local_llm_bots.explain --model gemma4:e4b-it-qat --stats "キャッシュと履歴圧縮の違い"
 ```
 
-ワーカーを使う場合は、接続先と専用トークンを環境変数で設定します。まず固定文でAPI疎通を確認できます。
+- `--mode auto`（既定）で投稿解説（`explain`）と質問・評価（`evaluate`）を自動判定します。
+- 思考対応モデル（`qwen3` / `qwen3.5` / `gemma4` 系）は通常時 `think=false` とし、推論・証明・厳密制約が必要な依頼のみ自動で `think=true` へ切り替えます。
+
+### 2. 常駐解説ワーカーの起動
 
 ```bash
-export CHABOT_API_URL=http://127.0.0.1:13000
-export WORKER_TOKEN=専用トークン
+export CHABOT_API_URL=http://127.0.0.1:<api-port>
+export WORKER_TOKEN=<専用トークン>
+export OLLAMA_MODEL=gemma4:e4b-it-qat
+export OLLAMA_NUM_CTX=8192
+
+# 固定文での API 疎通確認（1 回のみ取得）
 python3 -m local_llm_bots.worker --once --fixed-response "解説のテストです"
+
+# 常駐ループ開始（空き時は 3 秒間隔でポーリング）
 python3 -m local_llm_bots.worker
 ```
 
-`--once` はジョブ取得を1回だけ試します。通常は空き時に3秒間隔で取得を続けます。`OLLAMA_URL` と `OLLAMA_MODEL` で生成先とモデルを変更できます。ジョブ取得・結果送信のAPIは仕様案であり、接続先に実装されるまで通信できません。トークンをリポジトリやログへ保存しないでください。
-
-依頼から結果表示までの流れは [処理フロー](docs/worker-flow.md)、Ubuntuでの常駐起動、初回設定、疎通確認は [運用手順](docs/operations.md) を参照してください。
-
-解説生成ではQwen3系モデルの思考出力を無効にします。出力上限で本文が途中終了した場合は失敗として扱います。モデル名は `ollama list` に表示されるタグを指定してください。
-
-## テスト
-
-Ollamaを起動せずに実行できます。
-
-```bash
-python3 -m unittest discover -s tests
-```
-
-## 測定記録
-
-応答時にモデル、リクエスト全体の秒数、生成速度を表示します。比較する際はモデル名、質問、会話ターン数、計測日時、速度を一緒に記録してください。
-
-## ベンチマーク評価
-
-ベンチマーク回答をGemini Developer APIで採点できます。APIキーは環境変数で渡し、JSONLをローカルファイルに保存してから採点します。
-
-```bash
-python3 scripts/benchmark_explain.py --model qwen3.5:4b --thinking off
-export GEMINI_API_KEY=取得したAPIキー
-python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" --anonymize
-```
-
-Gemini無料枠では投稿本文・回答などの送信内容がGoogleの製品改善に使用される場合があります。社外秘情報や個人情報を含むデータを送らず、公開・匿名化済みの評価データだけを使ってください。`--anonymize` はメールアドレス、URL、@ユーザー名、電話番号の形式を置換しますが、氏名や本文から推測できる個人情報までは検出しません。
-
-評価は逐次実行し、既定で全API呼び出しの開始間を15秒空けます。行ごとの評価だけでなく、再試行や予備モデルへの切替もRPMを消費するため、同じ間隔制御を適用します。429、5xx、一時的な通信エラーには最大5回の指数バックオフで再試行し、サーバーの `Retry-After` があれば優先します。503は5秒を初期待機として指数バックオフします。429または503の再試行を使い切った場合に備え、`--fallback-model` を複数回指定できます。候補モデル名と無料枠の利用可否はアカウントや時期で変わるため、AI Studioで確認して指定してください。
-
-```bash
-python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" \
-  --model gemini-3.8-flash \
-  --fallback-model gemini-3.5-flash-lite \
-  --fallback-model gemini-2.5-flash-lite \
-  --anonymize
-```
-
-無料枠のRPM・TPM・RPDはモデルやプロジェクトで異なり、最新の上限は [AI StudioのRate limits](https://aistudio.google.com/rate-limit) で確認してください。間隔と再試行回数は `--interval` と `--retries` で調整できます。
-
-このスクリプトは依存を増やさないGemini REST APIを使います。既存のOpenAIクライアントを使う場合は、Geminiの [OpenAI互換API](https://aistudio.google.com/docs/openai) も利用できます。評価スコアは自動採点の参考値として扱ってください。
-
-回答は `benchmarks/<モデル名>/` に開始日時付きで自動保存し、採点結果も同じディレクトリへ保存します。保存先は標準エラーに表示します。既存ファイルは上書きしません。
-
-## 開発・本番ワーカー
-
-導入・確認スクリプトは `dev` または `prod` の指定が必須です。開発はユーザーサービス、本番は専用ユーザーのシステムサービスとして分離し、Ollamaは共有します。
+systemd サービスとして `dev`（ユーザーサービス）と `prod`（専用ユーザーのシステムサービス）を分離運用する場合は、管理スクリプトを使用します（詳細は [運用手順](docs/operations.md) を参照）。
 
 ```bash
 ./scripts/install-worker-service.sh dev
@@ -111,4 +130,35 @@ python3 scripts/evaluate_benchmark.py "<表示された回答ファイル>" \
 ./scripts/check-worker.sh dev
 ```
 
-本番の導入と旧サービスからの移行は [運用手順](docs/operations.md) を参照してください。導入スクリプトだけでは本番の起動・切り替えを行いません。
+### 3. ユニットテスト
+
+Ollama や外部 API を起動せずに実行できます。
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+---
+
+## ベンチマーク生成と Gemini API 自動採点
+
+同一 10 問をローカルモデルで生成し、Gemini Developer API（REST API・外部依存なし）で自動採点できます。
+
+```bash
+# 1. ローカルモデルで 10 問生成（benchmarks/<モデル名>/ 配下へ自動保存）
+OLLAMA_NUM_CTX=16384 python3 scripts/benchmark_explain.py \
+  --model gemma4:e4b-it-qat \
+  --thinking off
+
+# 2. Gemini API で自動採点（履歴に残らないよう対話入力）
+read -s -p "Gemini API key: " GEMINI_API_KEY && echo
+export GEMINI_API_KEY
+python3 scripts/evaluate_benchmark.py "<生成された回答JSONL>" \
+  --model gemini-3.5-flash-lite \
+  --interval 15 \
+  --anonymize
+```
+
+- **安全性**: `--anonymize` でメール・URL・`@ユーザー名`・電話番号形式をマスクします。社外秘や個人情報を含むデータは無料枠へ送信しないでください。
+- **レート制限対策**: 既定で全 API 呼び出し間に 15 秒間隔（`--interval 15`）を置き、429 / 5xx 時は最大 5 回の指数バックオフと `--fallback-model` 切替に対応しています。
+- 評価スコアは一次スクリーニング用の参考値とし、最終判断では原文と回答・採点理由を人手で照合します（詳細は [評価手順](docs/benchmark-evaluation.md) を参照）。
