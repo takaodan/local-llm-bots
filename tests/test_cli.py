@@ -11,7 +11,7 @@ class CliTests(unittest.TestCase):
     def setUp(self):
         self.args = argparse.Namespace(
             model="gemma3:4b", base_url="http://127.0.0.1:11434",
-            timeout=120, debug=False,
+            timeout=120, debug=False, think=False,
         )
 
     @patch("local_llm_bots.cli.chat.generate")

@@ -4,7 +4,7 @@ import sys
 import time
 import urllib.error
 
-from ..model.ollama import generate
+from ..model.ollama import configured_model, configured_url, generate, is_thinking_model
 
 
 def answer(history, text, args):
@@ -15,12 +15,21 @@ def answer(history, text, args):
         print(json.dumps(candidate, ensure_ascii=False, indent=2), file=sys.stderr)
     started = time.monotonic()
 
+    # 通常対話では思考による本文の出力枠不足を防止
+    think = True if args.think else None
+    if not args.think and is_thinking_model(args.model):
+        think = False
     result = generate(
         candidate,
         model=args.model,
         base_url=args.base_url,
         timeout=args.timeout,
+        think=think,
+        num_predict=2048 if args.think else 1024,
+        allow_empty_on_limit=True,
     )
+    if result.get("done_reason") == "length":
+        raise ValueError("生成が上限で途中終了しました。質問を短くして再試行してください")
     content = result["message"]["content"]
 
     print(f"\nAI: {content}")
@@ -42,9 +51,10 @@ def answer(history, text, args):
 def main() -> int:
     parser = argparse.ArgumentParser(description="ローカルLLMと会話する")
     parser.add_argument("--message", help="指定時は1回だけ生成する")
-    parser.add_argument("--model", default="gemma3:4b")
-    parser.add_argument("--base-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--model", default=configured_model())
+    parser.add_argument("--base-url", default=configured_url())
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--think", action="store_true", help="思考モードを有効化（対応モデル用）")
     parser.add_argument("--debug", action="store_true", help="Ollamaへ送る履歴を表示する")
     args = parser.parse_args()
 

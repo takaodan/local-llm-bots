@@ -10,7 +10,13 @@ import sys
 import time
 import urllib.error
 
-from ..model.ollama import generate
+from ..model.ollama import (
+    configured_model,
+    configured_num_ctx,
+    configured_url,
+    generate,
+    is_thinking_model,
+)
 from ..model.prompts import attach_images, messages_for_mode, requires_thinking, resolve_job_mode
 from .api import ApiError, WorkerApi
 from .evaluation_log import evaluation_record
@@ -82,18 +88,14 @@ def fetch_job_images(api, job):
 def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=False,
                          think=None, image_fetcher=None):
     mode = resolve_job_mode(job, mode)
-    if think is None:
-        # 思考対応モデルは通常無効化し、推論や厳密制約が必要な依頼のみ有効化
-        # 配布元の名前空間を除き、GGUFのリポジトリ名も系列名として判定
-        model_name = model.rsplit("/", 1)[-1].lower()
-        if re.match(r"^(?:qwen3(?:\.5)?|gemma4)(?:$|[:-])", model_name):
-            think = requires_thinking(job, mode)
+    if think is None and is_thinking_model(model):
+        think = requires_thinking(job, mode)
 
     messages = messages_for_mode(job, mode)
     target_body = job["targetPost"].get("body") or ""
     num_predict = output_limit(mode, target_body, think)
     images_b64 = image_fetcher(job) if image_fetcher is not None else []
-    settings = {"num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096")), "num_predict": num_predict,
+    settings = {"num_ctx": configured_num_ctx(), "num_predict": num_predict,
                 "temperature": 0.2, "repeat_penalty": 1.1, "think": think,
                 "mode": mode, "timeout": timeout, "image_count": len(images_b64)}
     fitted = fit_context(messages, settings["num_ctx"], num_predict, image_count=len(images_b64))
@@ -105,7 +107,7 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
         record["attempts"] = attempts
         for attempt in range(2):
             result = generate(attach_images(messages, images_b64), model=model, base_url=ollama_url,
-                              timeout=timeout, num_predict=num_predict,
+                              timeout=timeout, num_ctx=settings["num_ctx"], num_predict=num_predict,
                               temperature=0.2, repeat_penalty=1.1, think=think,
                               allow_empty_on_limit=True)
             metrics = {key: result.get(key) for key in (
@@ -221,8 +223,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="解説ジョブを1件ずつ処理する")
     parser.add_argument("--once", action="store_true", help="取得を1回だけ試す")
     parser.add_argument("--fixed-response", help="API疎通確認用の固定文")
-    parser.add_argument("--model", default=os.getenv("OLLAMA_MODEL", "gemma3:4b"))
-    parser.add_argument("--ollama-url", default=os.getenv("OLLAMA_URL", "http://127.0.0.1:11434"))
+    parser.add_argument("--model", default=configured_model())
+    parser.add_argument("--ollama-url", default=configured_url())
     parser.add_argument("--poll-interval", type=float, default=3)
     parser.add_argument("--timeout", type=float, default=90)
     args = parser.parse_args(argv)

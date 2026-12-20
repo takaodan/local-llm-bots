@@ -30,7 +30,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, help="保存先を指定。既存ファイルは上書きしない")
-    parser.add_argument("--model", default="qwen3:8b-q4_K_M")
+    parser.add_argument("--model")
     parser.add_argument("--limit", type=int, choices=range(1, 11), default=10)
     parser.add_argument(
         "--thinking", choices=("default", "on", "off"), default="default",
@@ -38,9 +38,11 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     sys.path.insert(0, str(args.repo.resolve()))
+    from local_llm_bots.model.ollama import configured_model, configured_url
     from local_llm_bots.model.prompts import resolve_mode
     from local_llm_bots.worker.runner import generate_explanation
 
+    args.model = args.model or configured_model()
     started_at = datetime.now().astimezone()
     # モデル名をパスとして解釈させず、名前空間付きモデルも単一ディレクトリへ保存
     model_dir = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.model).strip(".-") or "model"
@@ -64,7 +66,7 @@ def main(argv=None):
                 think = {"default": None, "on": True, "off": False}[args.thinking]
                 result = generate_explanation(
                     {"parentPost": None, "targetPost": {"body": post}},
-                    model=args.model, ollama_url="http://127.0.0.1:11434", timeout=90,
+                    model=args.model, ollama_url=configured_url(), timeout=90,
                     think=think,
                 )
                 row["answer"] = result["body"]
