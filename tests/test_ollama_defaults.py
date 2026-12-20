@@ -170,3 +170,12 @@ class OllamaDefaultsTests(unittest.TestCase):
         self.assertEqual(send.call_count, 2)
         payload = json.loads(send.call_args.args[0].data)
         self.assertEqual(payload["messages"], [{"role": "user", "content": "次の質問"}])
+
+    def test_systemd_dropin_defines_16k_and_swa_full(self):
+        from pathlib import Path
+
+        dropin = (Path(__file__).resolve().parents[1] / "deploy/systemd/ollama-context.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('Environment="OLLAMA_CONTEXT_LENGTH=16384"', dropin)
+        self.assertIn('Environment="LLAMA_ARG_SWA_FULL=1"', dropin)
