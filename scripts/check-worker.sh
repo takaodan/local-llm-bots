@@ -39,7 +39,7 @@ api_url=$(sed -n 's/^CHABOT_API_URL=//p' "$env_file" | tail -n 1)
 ollama_url=$(sed -n 's/^OLLAMA_URL=//p' "$env_file" | tail -n 1)
 ollama_url=${ollama_url:-http://127.0.0.1:11434}
 model=$(sed -n 's/^OLLAMA_MODEL=//p' "$env_file" | tail -n 1)
-model=${model:-gemma3:4b}
+model=${model:-gemma4:e4b-it-qat}
 
 if [[ -z $api_url ]]; then
   echo "CHABOT_API_URL が未設定です" >&2

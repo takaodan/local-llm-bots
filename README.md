@@ -91,11 +91,16 @@ docs/            チューニング実測レポート・詳細検証・仕様書
 
 Python 3.9 以降と起動済みの Ollama（推奨モデル: `gemma4:e4b-it-qat`、軽量確認用: `gemma3:4b`）があれば、外部パッケージのインストールなしで動作します。
 
+対話・解説 CLI、ワーカー、`scripts/check_ollama.py`、通常の解説ベンチマークは、既定で `gemma4:e4b-it-qat` と 16,384 トークンを使用します。モデルは `--model`（対応するコマンドのみ）、`OLLAMA_MODEL`、既定値の順に優先します。長さは `OLLAMA_NUM_CTX`、接続先は `OLLAMA_URL` で変更できます。対話 CLI の `--base-url` と解説 CLI・ワーカーの `--ollama-url` は環境変数より優先されます。空白のみの環境変数には既定値を使います。
+
+素の `ollama run` にも同じ長さを適用するには、Ollama サービス側で [16K 用の追加設定](deploy/systemd/ollama-context.conf) を使います。別モデルの実行や境界試験は常駐ランナーが入れ替わる可能性があります。
+
 ### 1. 対話・単発解説 CLI
 
 ```bash
 # 対話 CLI（/clear で履歴消去、/exit で終了、--debug で送信履歴確認）
 python3 -m local_llm_bots --message "こんにちは"
+python3 -m local_llm_bots --think --message "三角形の内角の和を証明してください"
 python3 -m local_llm_bots
 
 # ワーカーと同じプロンプトで単発解説・評価を確認
@@ -105,7 +110,8 @@ python3 -m local_llm_bots.explain --model gemma4:e4b-it-qat --stats "キャッ�
 ```
 
 - `--mode auto`（既定）で投稿解説（`explain`）と質問・評価（`evaluate`）を自動判定します。
-- 思考対応モデル（`qwen3` / `qwen3.5` / `gemma4` 系）は通常時 `think=false` とし、推論・証明・厳密制約が必要な依頼のみ自動で `think=true` へ切り替えます。
+- 対話 CLI は Gemma 4・Qwen 3・Qwen 3.5 系で通常は思考を無効にし、出力上限を 1,024 にします。`--think` で思考を有効にすると上限は 2,048 です。上限で途中終了した応答は履歴に追加しません。
+- 解説 CLI とワーカーでは思考対応モデル（`qwen3` / `qwen3.5` / `gemma4` 系）は通常時 `think=false` とし、推論・証明・厳密制約が必要な依頼のみ自動で `think=true` へ切り替えます。
 
 ### 2. 常駐解説ワーカーの起動
 
@@ -113,7 +119,7 @@ python3 -m local_llm_bots.explain --model gemma4:e4b-it-qat --stats "キャッ�
 export CHABOT_API_URL=http://127.0.0.1:<api-port>
 export WORKER_TOKEN=<専用トークン>
 export OLLAMA_MODEL=gemma4:e4b-it-qat
-export OLLAMA_NUM_CTX=8192
+export OLLAMA_NUM_CTX=16384
 
 # 固定文での API 疎通確認（1 回のみ取得）
 python3 -m local_llm_bots.worker --once --fixed-response "解説のテストです"
