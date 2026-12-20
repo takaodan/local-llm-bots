@@ -17,7 +17,14 @@ from ..model.ollama import (
     generate,
     is_thinking_model,
 )
-from ..model.prompts import attach_images, messages_for_mode, requires_thinking, resolve_job_mode
+from ..model.prompts import (
+    HISTORY_NOTICE,
+    attach_images,
+    history_was_omitted,
+    messages_for_mode,
+    requires_thinking,
+    resolve_job_mode,
+)
 from .api import ApiError, WorkerApi
 from .evaluation_log import evaluation_record
 
@@ -59,15 +66,16 @@ def add_user_instruction(messages, text):
     return [*messages[:-1], last]
 
 
-def fit_context(messages, context, output, image_count=0):
+def fit_context(messages, context, output, image_count=0, *, notice_included=False):
     remaining = context - output - 128 - estimate_input_tokens(messages, image_count)
     if remaining >= 0:
         return messages
 
     # 省略が必要な場合のみ、通知を含めた残予算で古い会話の組を削減
-    notice = "一部の古い会話は省略されています。欠けた内容を推測しないでください。"
-    annotated = add_user_instruction(messages, notice)
-    remaining -= estimate_message_tokens(annotated[-1]) - estimate_message_tokens(messages[-1])
+    annotated = messages
+    if not notice_included:
+        annotated = add_user_instruction(messages, HISTORY_NOTICE)
+        remaining -= estimate_message_tokens(annotated[-1]) - estimate_message_tokens(messages[-1])
     history = messages[2:-1]
     while remaining < 0 and history:
         remaining += estimate_message_tokens(history.pop(0))
@@ -120,7 +128,12 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
     settings = {"num_ctx": configured_num_ctx(num_ctx), "num_predict": num_predict,
                 "temperature": 0.2, "repeat_penalty": 1.1, "think": think,
                 "mode": mode, "timeout": timeout, "image_count": len(images_b64)}
-    messages = fit_context(original, settings["num_ctx"], num_predict, image_count=len(images_b64))
+    # API側で省略済みなら再試行や追加削減でも通知は1回
+    fit_options = {
+        "image_count": len(images_b64),
+        "notice_included": job.get("schemaVersion") == 2 and mode == "followup" and history_was_omitted(job),
+    }
+    messages = fit_context(original, settings["num_ctx"], num_predict, **fit_options)
     settings["omitted_history"] = len(original) - len(messages)
     with evaluation_record(job, model, messages, settings) as record:
         deadline = time.monotonic() + timeout
@@ -168,7 +181,7 @@ def generate_explanation(job, *, model, ollama_url, timeout, mode="auto", stats=
             if think:
                 instruction += "思考を短くし、回答本文のための余裕を確保してください。"
             messages = add_user_instruction(original, instruction)
-            messages = fit_context(messages, settings["num_ctx"], num_predict, image_count=len(images_b64))
+            messages = fit_context(messages, settings["num_ctx"], num_predict, **fit_options)
             record["retry_messages"] = messages
         body = result["message"]["content"].strip()
         if mode == "followup" and re.search(r"JSON(?:形式)?(?:だけ|のみ)", job.get("question", ""), re.I):
