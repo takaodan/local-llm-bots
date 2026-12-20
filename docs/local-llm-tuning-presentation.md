@@ -179,18 +179,20 @@ flowchart LR
 ### 採用した推論設定
 
 ```ini
-# Ollama サービス設定（/etc/systemd/system/ollama.service.d/override.conf）
+# Ollama サービス設定（/etc/systemd/system/ollama.service.d/override.conf 等）
 [Service]
 Environment="OLLAMA_KEEP_ALIVE=-1"
 Environment="OLLAMA_FLASH_ATTENTION=1"
 Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 Environment="OLLAMA_NUM_PARALLEL=1"
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+Environment="OLLAMA_CONTEXT_LENGTH=16384"
 ```
 
 ```dotenv
-# ワーカー環境設定（開発検証・推奨ベースライン）
+# ワーカー・CLI 共通既定設定
 OLLAMA_MODEL=gemma4:e4b-it-qat
-OLLAMA_NUM_CTX=8192   # 長文向けは 16384
+OLLAMA_NUM_CTX=16384
 ```
 
 ### 定量成果（ビフォー → アフター）
@@ -223,6 +225,7 @@ OLLAMA_NUM_CTX=8192   # 長文向けは 16384
 
 ※ 本資料の計測は非ストリーミング（`stream=false`）のため、初回応答待ち（TTFT 相当）は `load_duration`（ロード時間）と `prompt_eval_duration`（入力処理時間）の実測値に基づきます。単発計測の参考値と複数回中央値の詳細は各レポートを参照してください。
 
+- [KV キャッシュ保護・SWA 設定・長時間／画像耐久検証レポート（2026-12-21）](kv-cache-and-swa-tuning-20261221.md)
 - [コンテキスト拡張・KV キャッシュ・境界検証レポート（2026-12-13）](worker-inference-results-20261213.md)
 - [Gemma 4 推論・制約遵守の検証レポート（2026-12-10）](gemma4-reasoning-verification-20261210.md)
 - [ローカル LLM ベンチマーク評価手順と結果（2026-11-30）](benchmark-evaluation.md)
