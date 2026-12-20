@@ -187,6 +187,7 @@ Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 Environment="OLLAMA_NUM_PARALLEL=1"
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_CONTEXT_LENGTH=16384"
+Environment="LLAMA_ARG_SWA_FULL=1"
 ```
 
 ```dotenv

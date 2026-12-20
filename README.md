@@ -95,7 +95,7 @@ Python 3.9 以降と起動済みの Ollama（推奨モデル: `gemma4:e4b-it-qat
 
 対話・解説 CLI、ワーカー、`scripts/check_ollama.py`、通常の解説ベンチマークは、既定で `gemma4:e4b-it-qat` と 16,384 トークンを使用します。モデルは `--model`（対応するコマンドのみ）、`OLLAMA_MODEL`、既定値の順に優先します。長さは `OLLAMA_NUM_CTX`、接続先は `OLLAMA_URL` で変更できます。対話 CLI の `--base-url` と解説 CLI・ワーカーの `--ollama-url` は環境変数より優先されます。空白のみの環境変数には既定値を使います。
 
-素の `ollama run` にも同じ長さを適用するには、Ollama サービス側で [16K 用の追加設定](deploy/systemd/ollama-context.conf) を使います。別モデルの実行や境界試験は常駐ランナーが入れ替わる可能性があります。
+素の `ollama run` の 16K 統一および Gemma 4（SWA）での追加質問キャッシュ再利用を有効化するには、Ollama サービス側で [16K・SWA 用の追加設定](deploy/systemd/ollama-context.conf) を使います。別モデルの実行や境界試験は常駐ランナーが入れ替わる可能性があります。
 
 ### 1. 対話・単発解説 CLI
 
