@@ -231,11 +231,31 @@ def messages_for_mode(job, mode):
     return messages
 
 
+HISTORY_NOTICE = "一部の古い会話は省略されています。欠けた内容を推測しないでください。"
+
+
+def history_was_omitted(job):
+    history = job.get("truncation", {}).get("history")
+    if not isinstance(history, dict):
+        return False
+    count = history.get("omittedMessages")
+    if isinstance(count, int) and count > 0:
+        return True
+    details = history.get("messages")
+    return isinstance(details, list) and any(
+        isinstance(item, dict) and item.get("omitted") is True for item in details
+    )
+
+
 def structured_followup_messages(job):
+    # 毎ターン変わる履歴のバイト数や位置を投稿の共通部分から除外
     context = {
         "targetPost": job["targetPost"],
         "parentPost": job.get("parentPost"),
-        "truncation": job["truncation"],
+        "truncation": {
+            key: job["truncation"][key]
+            for key in ("targetPost", "parentPost") if key in job["truncation"]
+        },
     }
     messages = [
         {"role": "system", "content": FOLLOWUP_PROMPT + (
@@ -244,13 +264,16 @@ def structured_followup_messages(job):
             "コードやコマンドの改行・インデント・行末バックスラッシュを保持してください。"
         )},
         {"role": "user", "content": "会話の対象と省略情報\n"
-         + json.dumps(context, ensure_ascii=False)},
+         + json.dumps(context, ensure_ascii=False, sort_keys=True)},
     ]
     messages.extend(
         {"role": message["role"], "content": message["content"]}
         for message in job["history"]
     )
-    messages.append({"role": "user", "content": job["question"]})
+    question = job["question"]
+    if history_was_omitted(job):
+        question = HISTORY_NOTICE + "\n" + question
+    messages.append({"role": "user", "content": question})
     return messages
 
 

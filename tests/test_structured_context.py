@@ -1,5 +1,10 @@
+import copy
+import json
 import unittest
-from local_llm_bots.model.prompts import build_messages, resolve_job_mode
+from unittest.mock import patch
+
+from local_llm_bots.model.prompts import HISTORY_NOTICE, build_messages, resolve_job_mode
+from local_llm_bots.worker.runner import generate_explanation
 from local_llm_bots.worker.api import validate_job
 
 
@@ -18,6 +23,57 @@ class StructuredContextTests(unittest.TestCase):
             "truncation": {"targetPost": {"omitted": False}, "parentPost": None,
                            "history": {"omittedMessages": 0, "messages": []}},
         }
+
+    def test_growing_history_preserves_prefix(self):
+        from scripts.benchmark_followup_cache import turns
+
+        jobs = [job for job, _ in turns()]
+        original = copy.deepcopy(jobs)
+        messages = [build_messages(job) for job in jobs]
+        self.assertEqual(jobs, original)
+        self.assertEqual(messages[0][2]["role"], "assistant")
+        for current, following in zip(messages[:2], messages[1:3]):
+            self.assertEqual(current, following[:len(current)])
+        for turn in messages:
+            self.assertEqual(turn[:2], messages[0][:2])
+            self.assertNotIn("sourceIndex", turn[1]["content"])
+        self.assertEqual(messages[3][-1]["content"], HISTORY_NOTICE + "\n" + jobs[3]["question"])
+
+    def test_post_metadata_survives_and_key_order_is_stable(self):
+        job = self.job()
+        job["truncation"]["targetPost"]["omitted"] = True
+        first = build_messages(job)
+        job["targetPost"] = dict(reversed(list(job["targetPost"].items())))
+        second = build_messages(job)
+        self.assertEqual(first, second)
+        data = json.loads(first[1]["content"].split("\n", 1)[1])
+        self.assertTrue(data["truncation"]["targetPost"]["omitted"])
+        self.assertNotIn("history", data["truncation"])
+        self.assertEqual(first[-1]["content"], job["question"])
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_one_notice_after_api_and_worker_omission_and_retry(self, generate):
+        for metadata in [
+            {"omittedMessages": 2, "messages": []},
+            {"omittedMessages": 0, "messages": [{"omitted": True}]},
+        ]:
+            with self.subTest(metadata=metadata):
+                job = self.job()
+                job["history"][0]["content"] = "x" * 4000
+                job["truncation"]["history"] = metadata
+                generate.reset_mock()
+                generate.side_effect = [
+                    {"done_reason": "length", "message": {"content": "途中"}},
+                    {"done_reason": "stop", "message": {"content": "完成"}},
+                ]
+                generate_explanation(job, model="gemma4", ollama_url="", timeout=90,
+                                     num_ctx=3072, think=False)
+                self.assertEqual(generate.call_count, 2)
+                for call in generate.call_args_list:
+                    sent = call.args[0]
+                    self.assertEqual(len(sent), 3)
+                    self.assertEqual(sent[-1]["content"].count(HISTORY_NOTICE), 1)
+                    self.assertTrue(sent[-1]["content"].endswith(job["question"]))
 
     def test_short_question_and_roles(self):
         job = validate_job(self.job())
