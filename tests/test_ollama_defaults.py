@@ -140,6 +140,14 @@ class OllamaDefaultsTests(unittest.TestCase):
                 self.assertEqual(chat.main(), 1)
             self.assertIn("途中終了", errors.getvalue())
 
+    def test_seed_requires_integer_before_request(self):
+        for value in (True, False, 1.5, "42"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "seed"):
+                generate([], seed=value)
+        self.assertFalse(self.requests)
+        generate([], seed=0)
+        self.assertEqual(self.requests[0]["options"]["seed"], 0)
+
     def test_direct_context_validated_before_request(self):
         for value in (0, -1, True, 1.5):
             with self.subTest(value=value), self.assertRaises(ValueError):

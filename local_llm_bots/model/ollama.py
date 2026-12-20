@@ -46,6 +46,7 @@ def generate(
     num_predict: int = 200,
     temperature: Optional[float] = None,
     repeat_penalty: Optional[float] = None,
+    seed: Optional[int] = None,
     think: Optional[bool] = None,
     allow_empty_on_limit: bool = False,
 ) -> dict:
@@ -64,6 +65,10 @@ def generate(
         payload["options"]["temperature"] = temperature
     if repeat_penalty is not None:
         payload["options"]["repeat_penalty"] = repeat_penalty
+    if seed is not None:
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ValueError("seed には整数を指定してください")
+        payload["options"]["seed"] = seed
     if think is not None:
         payload["think"] = think
     request = urllib.request.Request(

@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import sys
 import time
-from unittest.mock import patch
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -59,44 +58,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--contexts", nargs="+", type=int, default=[4096, 8192, 16384])
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     os.environ.pop("WORKER_EVALUATION_LOG", None)
     open_url = urllib.request.urlopen
     model = "gemma4:e4b-it-qat"
     with (args.output / "results.jsonl").open("x") as output:
-        for ctx in (4096, 8192, 16384):
+        for ctx in args.contexts:
             for count in (6, 12):
                 for case in cases():
                     job = make_job(case, count)
                     row = dict(case=case[0], history=count, ctx=ctx, expected=case[-1])
 
-                    def send(request, timeout):
-                        payload = json.loads(request.data)
-                        payload["options"].update(num_ctx=ctx, seed=42)
-                        # 先頭の識別子で試行間の長い共通接頭辞の再利用を抑制
-                        prefix = f"[{ctx}-{count}-{case[0]}]\n"
-                        payload["messages"][0]["content"] = prefix + payload["messages"][0]["content"]
-                        request.data = json.dumps(payload).encode()
-                        with open_url(request, timeout=timeout) as response:
-                            data = response.read()
-                        import io
-                        result = json.loads(data)
-                        row.update({k:v for k,v in result.items() if k.endswith(("_duration","_count"))})
-                        row.update(answer=result["message"]["content"], reason=result["done_reason"])
-                        return io.BytesIO(data)
-
+                    row["seed"] = args.seed
                     start = time.monotonic()
                     try:
-                        with patch("urllib.request.urlopen", send):
-                            generate_explanation(job, model=model, ollama_url=args.url, timeout=90)
+                        result = generate_explanation(
+                            job, model=model, ollama_url=args.url, timeout=90,
+                            num_ctx=ctx, seed=args.seed, stats=True,
+                            system_prefix=f"[{ctx}-{count}-{case[0]}]\n",
+                        )
+                        row.update(result["stats"])
+                        row["answer"] = result["body"]
+                        row["reason"] = result["stats"]["done_reason"]
                     except (OSError, ValueError) as error:
                         row["error"] = str(error)
                     row["elapsed"] = round(time.monotonic()-start, 3)
                     with open_url(args.url + "/api/ps", timeout=10) as response:
-                        loaded = json.load(response)["models"][0]
+                        models = json.load(response)["models"]
+                    loaded = next((item for item in models if item.get("name") == model), {})
                     for key in ("size", "size_vram", "context_length"):
-                        row[key] = loaded[key]
+                        row[key] = loaded.get(key)
                     print(json.dumps(row, ensure_ascii=False), file=output, flush=True)
                     print(ctx, count, case[0], row["elapsed"], row.get("answer","")[:60], flush=True)
 
