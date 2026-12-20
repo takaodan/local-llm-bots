@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import copy
 import io
 import json
 import unittest
@@ -27,14 +28,82 @@ class Response(io.BytesIO):
 
 
 class WorkerTests(unittest.TestCase):
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_two_message_retry_preserves_post_prefix(self, generate):
+        for mode in ("explain", "evaluate", "followup"):
+            with self.subTest(mode=mode):
+                value = job()
+                if mode == "followup":
+                    value["parentPost"]["id"] = value["targetPost"]["id"]
+                generate.reset_mock()
+                generate.side_effect = [
+                    {"done_reason": "length", "message": {"content": "途中"}},
+                    {"done_reason": "stop", "message": {"content": "完了"}},
+                ]
+                generate_explanation(value, model="gemma4", ollama_url="", timeout=90,
+                                     mode="auto" if mode == "followup" else mode, think=False)
+                first, retry = [call.args[0] for call in generate.call_args_list]
+                self.assertEqual(len(first), 2)
+                self.assertEqual(first[0], retry[0])
+                self.assertTrue(retry[1]["content"].startswith(first[1]["content"] + "\n結論"))
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_cache_miss_and_retry_hit_are_summed(self, generate):
+        generate.side_effect = [
+            {"done_reason": "length", "prompt_eval_count": 5000, "message": {"content": "途中"}},
+            {"done_reason": "stop", "prompt_eval_count": 5030,
+             "prompt_eval_cached_count": 4800, "message": {"content": "完了"}},
+        ]
+        result = generate_explanation(job(), model="gemma4", ollama_url="", timeout=90, stats=True)
+        stats = result["stats"]
+        self.assertEqual([a["prompt_eval_cached_count"] for a in stats["attempts"]], [0, 4800])
+        self.assertEqual(stats["prompt_eval_cached_count"], 4800)
+
+    def test_stress_budget_boundaries(self):
+        from scripts.benchmark_worker_history import cases, make_job
+
+        stress = next(case for case in cases() if case[0] == "stress")
+        messages = build_messages(make_job(stress, 12))
+        previous = 0
+        for budget in range(8133, 8193):
+            fitted = fit_context(messages, budget, 1024)
+            self.assertGreaterEqual(len(fitted), previous, budget)
+            previous = len(fitted)
+        self.assertEqual(len(fitted), 9)
+        self.assertEqual(fit_context(messages, 16384, 1024), messages)
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_retry_omits_more_history_with_one_notice(self, generate):
+        messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "p"}]
+        for role in ["user", "assistant"] * 3:
+            messages.append({"role": role, "content": "x" * 100})
+        messages.append({"role": "user", "content": "q"})
+        original = copy.deepcopy(messages)
+        generate.side_effect = [
+            {"done_reason": "length", "message": {"content": "途中"}},
+            {"done_reason": "stop", "message": {"content": "完了"}},
+        ]
+        value = dict(job(), schemaVersion=2, kind="followup", question="q", history=[])
+        with patch("local_llm_bots.worker.runner.messages_for_mode", return_value=messages), \
+                patch.dict("os.environ", OLLAMA_NUM_CTX="1712"):
+            generate_explanation(value, model="gemma4", ollama_url="", timeout=90, think=False)
+        first, retry = [call.args[0] for call in generate.call_args_list]
+        self.assertEqual(messages, original)
+        self.assertEqual([len(first), len(retry)], [7, 5])
+        for sent in (retry, first):
+            self.assertEqual(sum(m["content"].count("一部の古い会話") for m in sent), 1)
+            self.assertEqual(sent[:2], original[:2])
+            self.assertTrue(sent[-1]["content"].endswith("q"))
+
     def test_context_protects_question_and_source(self):
         messages = [{"role": role, "content": body} for role, body in [
             ("system", "指示"), ("user", "原文"), ("user", "古い質問" * 300),
             ("assistant", "古い回答"), ("user", "今回の質問"),
         ]]
         fitted = fit_context(messages, 1500, 1024)
-        self.assertEqual(fitted[1:], [messages[1], messages[-1]])
-        self.assertIn("省略", fitted[0]["content"])
+        self.assertEqual(fitted[:2], messages[:2])
+        self.assertTrue(fitted[-1]["content"].endswith(messages[-1]["content"]))
+        self.assertIn("省略", fitted[-1]["content"])
         with self.assertRaisesRegex(ValueError, "コンテキスト"):
             fit_context(messages, 1100, 1024)
 
@@ -51,8 +120,12 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(answer["body"], "{}")
         self.assertEqual(answer["stats"]["total_duration"], 130)
         self.assertEqual(answer["stats"]["attempt_count"], 2)
-        self.assertIn("指定された形式", generate.call_args.args[0][0]["content"])
-        self.assertEqual(generate.call_args.args[0][-1]["content"], value["question"])
+        self.assertIsNone(answer["stats"]["prompt_eval_cached_count"])
+        self.assertEqual([a["omitted_history"] for a in answer["stats"]["attempts"]], [0, 0])
+        first, retry = [call.args[0] for call in generate.call_args_list]
+        self.assertEqual(first[0], retry[0])
+        self.assertIn("指定された形式", retry[-1]["content"])
+        self.assertTrue(retry[-1]["content"].endswith(value["question"]))
         self.assertIs(generate.call_args.kwargs["think"], False)
 
     @patch("local_llm_bots.worker.runner.generate")

@@ -31,6 +31,7 @@ def main(argv=None):
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, help="保存先を指定。既存ファイルは上書きしない")
     parser.add_argument("--model")
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--limit", type=int, choices=range(1, 11), default=10)
     parser.add_argument(
         "--thinking", choices=("default", "on", "off"), default="default",
@@ -59,7 +60,7 @@ def main(argv=None):
         for expected, post in cases[:args.limit]:
             start = time.monotonic()
             row = dict(post=post, expected=expected, mode=resolve_mode(post),
-                       model=args.model, thinking=args.thinking,
+                       model=args.model, thinking=args.thinking, seed=args.seed,
                        run_started_at=started_at.isoformat())
             try:
                 # モデル系列ごとの既定動作と明示的なオン・オフを同じ入力で比較
@@ -67,9 +68,10 @@ def main(argv=None):
                 result = generate_explanation(
                     {"parentPost": None, "targetPost": {"body": post}},
                     model=args.model, ollama_url=configured_url(), timeout=90,
-                    think=think,
+                    think=think, seed=args.seed, stats=True,
                 )
                 row["answer"] = result["body"]
+                row["stats"] = result["stats"]
             except (OSError, ValueError) as error:
                 row["error"] = str(error)
             row["seconds"] = round(time.monotonic() - start, 2)
