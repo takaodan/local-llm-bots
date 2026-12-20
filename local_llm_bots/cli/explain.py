@@ -5,6 +5,7 @@ import json
 import sys
 import urllib.error
 
+from ..model.ollama import configured_model, configured_url
 from ..worker.runner import generate_explanation
 
 
@@ -12,8 +13,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="投稿をOllamaで解説する")
     parser.add_argument("message", help="解説する投稿本文")
     parser.add_argument("--parent", help="必要な場合だけ親投稿の本文を指定")
-    parser.add_argument("--model", default="gemma3:4b")
-    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--model", default=configured_model())
+    parser.add_argument("--ollama-url", default=configured_url())
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--stats", action="store_true", help="測定情報を標準エラーへ表示（時間はナノ秒）")
     parser.add_argument("--mode", choices=("auto", "explain", "evaluate"), default="auto",

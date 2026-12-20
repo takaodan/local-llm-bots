@@ -1,14 +1,47 @@
 import json
 import os
+import re
 from typing import Optional
 import urllib.request
+
+
+DEFAULT_MODEL = "gemma4:e4b-it-qat"
+DEFAULT_NUM_CTX = 16384
+DEFAULT_URL = "http://127.0.0.1:11434"
+
+
+def configured_model() -> str:
+    return os.getenv("OLLAMA_MODEL", "").strip() or DEFAULT_MODEL
+
+
+def configured_url() -> str:
+    return os.getenv("OLLAMA_URL", "").strip() or DEFAULT_URL
+
+
+def is_thinking_model(model: str) -> bool:
+    # 配布元の名前空間を除き、GGUF のリポジトリ名も系列名として判定
+    name = model.strip().rsplit("/", 1)[-1].lower()
+    return bool(re.match(r"^(?:qwen3(?:\.5)?|gemma4)(?:$|[:-])", name))
+
+
+def configured_num_ctx(value: Optional[int] = None) -> int:
+    if value is None:
+        raw = os.getenv("OLLAMA_NUM_CTX", "").strip()
+        try:
+            value = int(raw) if raw else DEFAULT_NUM_CTX
+        except ValueError as error:
+            raise ValueError("OLLAMA_NUM_CTX には正の整数を指定してください") from error
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("OLLAMA_NUM_CTX には正の整数を指定してください")
+    return value
 
 
 def generate(
     messages: list[dict[str, str]],
     *,
-    model: str = "gemma3:4b",
-    base_url: str = "http://127.0.0.1:11434",
+    model: Optional[str] = None,
+    num_ctx: Optional[int] = None,
+    base_url: Optional[str] = None,
     timeout: float = 120,
     num_predict: int = 200,
     temperature: Optional[float] = None,
@@ -17,12 +50,13 @@ def generate(
     allow_empty_on_limit: bool = False,
 ) -> dict:
     """会話履歴を送り、回答と測定情報を返す"""
+    base_url = (base_url or "").strip() or configured_url()
     payload = {
-        "model": model,
+        "model": (model or "").strip() or configured_model(),
         "messages": messages,
         "stream": False,
         "options": {
-            "num_ctx": int(os.getenv("OLLAMA_NUM_CTX", "4096")),
+            "num_ctx": configured_num_ctx(num_ctx),
             "num_predict": num_predict,
         },
     }
