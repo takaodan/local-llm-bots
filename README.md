@@ -93,7 +93,15 @@ docs/            チューニング実測レポート・詳細検証・仕様書
 
 Python 3.9 以降と起動済みの Ollama（推奨モデル: `gemma4:e4b-it-qat`、軽量確認用: `gemma3:4b`）があれば、外部パッケージのインストールなしで動作します。
 
-対話・解説 CLI、ワーカー、`scripts/check_ollama.py`、通常の解説ベンチマークは、既定で `gemma4:e4b-it-qat` と 16,384 トークンを使用します。モデルは `--model`（対応するコマンドのみ）、`OLLAMA_MODEL`、既定値の順に優先します。長さは `OLLAMA_NUM_CTX`、接続先は `OLLAMA_URL` で変更できます。対話 CLI の `--base-url` と解説 CLI・ワーカーの `--ollama-url` は環境変数より優先されます。空白のみの環境変数には既定値を使います。
+対話・解説 CLI、ワーカー、`scripts/check_ollama.py`、通常の解説ベンチマークの既定値と環境変数は次のとおりです。
+
+| 項目 | 既定値 | 環境変数 | CLI 引数（優先） |
+| --- | --- | --- | --- |
+| モデル | `gemma4:e4b-it-qat` | `OLLAMA_MODEL` | `--model`（`check_ollama.py` を除く） |
+| コンテキスト長 | 16,384 トークン | `OLLAMA_NUM_CTX` | — |
+| 接続先 | `http://127.0.0.1:11434` | `OLLAMA_URL` | 対話 CLI は `--base-url`、解説 CLI・ワーカーは `--ollama-url` |
+
+CLI 引数、環境変数、既定値の順に優先します。環境変数が空白のみの場合は既定値を使います。
 
 素の `ollama run` の 16K 統一および Gemma 4（SWA）での追加質問キャッシュ再利用を有効化するには、Ollama サービス側で [16K・SWA 用の追加設定](deploy/systemd/ollama-context.conf) を使います。別モデルの実行や境界試験は常駐ランナーが入れ替わる可能性があります。
 
