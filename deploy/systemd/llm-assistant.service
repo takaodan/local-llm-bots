@@ -1,0 +1,21 @@
+[Unit]
+Description=Internal streaming assistant
+After=network.target ollama.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/local-llm-bots
+EnvironmentFile=-/etc/local-llm-bots/model.env
+EnvironmentFile=/etc/llm-assistant/assistant.env
+ExecStart=/usr/bin/python3 -B -m local_llm_bots.assistant
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
