@@ -94,7 +94,13 @@ sudo ./scripts/manage-worker.sh prod enable
 sudo ./scripts/manage-worker.sh prod logs
 ```
 
-モデル変更時は対象環境の設定ファイルだけを編集し、開発は `./scripts/manage-worker.sh dev restart`、本番は `sudo ./scripts/manage-worker.sh prod restart` で反映。取得・スキャン・品質検証は設定変更前に実施する。異なるモデルを使うとロード切り替えやメモリ消費が増えるため、小容量GPUでは同じモデルを基本とする。
+モデル変更は次の順で実施する。
+
+1. 変更先モデルの取得・スキャン・品質検証を実施
+2. 対象環境の設定ファイルのみを編集
+3. ワーカーを再起動して反映（開発: `./scripts/manage-worker.sh dev restart`、本番: `sudo ./scripts/manage-worker.sh prod restart`）
+
+開発と本番で異なるモデルを使うとロード切り替えやメモリ消費が増えるため、小容量GPUでは同じモデルを基本とする。
 
 旧環境の設定・サービスは復旧のため保持し、移行後に不要と確認できた段階で整理する。専用ユーザーやCDの方針は [本番構成](production-deployment.md) を参照。
 

@@ -77,7 +77,7 @@ GTX 1060 6GB + `gemma4:e4b-it-qat`（Ollama `0.40.17`）における隠れ再ロ
 
 1. **対象投稿と親投稿の画像取り違え（最優先修正）**
    - 対象・親投稿に別色の画像を添付した試験で 3/3 件とも色が逆転（OFF / ON 共通）。
-   - **原因**: [runner.py](../local_llm_bots/worker/runner.py) の `fetch_job_images()` は `targetPost → parentPost` 順で画像を添付する一方、`structured_followup_messages()`（`sort_keys=True` により `parentPost → targetPost`）および通常解説 `post_messages()`（`<parent_post> → <target_post>`）は親投稿を先に掲載。
+   - **原因**: [runner.py](../local_llm_bots/worker/runner.py) の `fetch_job_images()` は `targetPost → parentPost` の順で画像を添付する。一方、プロンプト本文は `structured_followup_messages()`（`sort_keys=True` により `parentPost → targetPost`）と通常解説 `post_messages()`（`<parent_post> → <target_post>`）のいずれも親投稿を先に掲載していた。
    - **検証済み対策**: 投稿情報の掲載順を画像添付順（対象 → 親）と一致させる修正（および System 明示）により `0/3 → 3/3` 正答へ改善を確認。
 2. **単純画像認識における Thinking 誤答（追加検証候補）**
    - 図形個数カウント（512×384・正解 3 個）で `think=False` は正答、`think=True` は誤答（4 個）。単純な視覚抽出を Thinking 発火条件から分離する検討材料。
@@ -89,7 +89,11 @@ GTX 1060 6GB + `gemma4:e4b-it-qat`（Ollama `0.40.17`）における隠れ再ロ
 ### 既適用・見送り確定項目
 
 - **実機 `ollama.service` 適用済み**: `OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NO_CLOUD=1`, `OLLAMA_CONTEXT_LENGTH=16384`, `MemoryHigh=4.5G` / `MemoryMax=5.2G`
-- **不採用・保留**: `OLLAMA_MULTIUSER_CACHE`（`0.40.17` 非存在）、`OLLAMA_KV_CACHE_TYPE=q4_0`（16K での削減約 75 MiB に対し空き VRAM 余裕あり）、自然文 `stop`（途中切断リスク）、`OLLAMA_GPU_OVERHEAD`（CPU オフロード誘発リスク）
+- **不採用・保留**:
+  - `OLLAMA_MULTIUSER_CACHE`: `0.40.17` に非存在
+  - `OLLAMA_KV_CACHE_TYPE=q4_0`: 16K での削減約 75 MiB に対し空き VRAM に余裕あり
+  - 自然文 `stop`: 途中切断リスクあり
+  - `OLLAMA_GPU_OVERHEAD`: CPU オフロード誘発リスクあり
 
 ### 次フェーズの優先順位
 

@@ -13,9 +13,11 @@ python3 scripts/benchmark_explain.py --model qwen3.5:4b --thinking off
 python3 scripts/benchmark_explain.py --model gemma3:4b --thinking default
 ```
 
-保存先は標準エラーに表示される。既定では `benchmarks/<モデル名>/<生成開始日時>_thinking-<設定>.answers.jsonl` に保存する。日時は実行環境のタイムゾーン付き、マイクロ秒まで記録する。以下の `<回答ファイル>` は表示されたパス、`<採点ファイル>` は採点時に表示されたパスへ置き換える。`--output` で保存先を指定できるが、既存ファイルは上書きしない。
+- **保存先**: 標準エラーに表示される。既定の保存先は `benchmarks/<モデル名>/<生成開始日時>_thinking-<設定>.answers.jsonl`（日時は実行環境のタイムゾーン付き・マイクロ秒単位）。`--output` で保存先を指定できるが、既存ファイルは上書きしない。
+- **手順内のプレースホルダー**: 以降の `<回答ファイル>` は生成時に表示されたパス、`<採点ファイル>` は採点時に表示されたパスへ置き換える。
+- **`--thinking` の指定**: `default`、`on`、`off` から選択する。`default` はワーカーの既定設定（`qwen3`・`qwen3.5`・`gemma4` 系では通常時無効、推論・厳密制約が必要な依頼のみ有効）を使用する。モデルを比較するときは Thinking 設定などの条件を揃える。
 
-`--thinking` は `default`、`on`、`off`。`default` はワーカーの既定設定を使用し、Qwen3・Qwen3.5ではThinkingを無効化する。モデルを比較するときはThinking設定などの条件を揃える。生成結果は1行につき1件のJSONL。10行あり、`error` や空の `answer` がないことを確認する。
+生成結果は1行につき1件のJSONLである。10行あり、`error` や空の `answer` がないことを確認する。
 
 ```bash
 wc -l "<回答ファイル>"
