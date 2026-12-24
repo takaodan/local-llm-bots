@@ -26,6 +26,8 @@ curl -N -H "Authorization: Bearer $ASSISTANT_API_TOKEN" \
 
 ## 人格と設定
 
+[設定比較と技術資料の利用例](assistant-evaluation.md)では、同じ質問列で出力上限と温度を比較する。
+
 サンプルを参考に、公開可能なUTF-8の資料だけをリポジトリ外へ配置する。
 起動時に必須の `system.md` を先頭に置き、任意の `knowledge/` 直下の `*.md` をファイル名順に読み込む。隠しファイル、シンボリックリンク、下位ディレクトリは対象外。変更後は再起動が必要。
 
