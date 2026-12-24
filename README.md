@@ -64,6 +64,7 @@ flowchart LR
 ```text
 local_llm_bots/
 ├── model/       Ollama 呼び出しと解説・評価用プロンプト
+├── assistant/   対話用の内部 API、人格・知識の読み込み、SSE 配信
 ├── worker/      ジョブ API 通信、トークン予算管理、処理ループ
 ├── cli/         会話・解説を手動で試す CLI
 ├── __main__.py  会話 CLI 起動口
@@ -84,6 +85,7 @@ docs/            チューニング実測レポート・詳細検証・仕様書
 | **詳細検証** | [コンテキスト拡張・KV キャッシュ・境界検証（2026-12-13）](docs/worker-inference-results-20261213.md) | `num_ctx` 16K・`q8_0`・Silent Truncation の実測 |
 | **詳細検証** | [Gemma 4 推論・制約遵守の検証（2026-12-10）](docs/gemma4-reasoning-verification-20261210.md) | 素数の無限性証明（6 行以内）による条件付き Thinking 検証 |
 | **評価手順** | [ローカル LLM のベンチマーク評価](docs/benchmark-evaluation.md) | 10 問生成と Gemini Developer API 自動採点の手順 |
+| **対話 AI** | [内部 API 仕様](docs/assistant-api.md) / [運用・連携の引き継ぎ](docs/assistant-handoff.md) | 人格設定、常駐サービス、認証と会話履歴の確認 |
 | **仕様・設計** | [ワーカー仕様](docs/worker-spec.md) / [処理フロー](docs/worker-flow.md) / [接続仕様](docs/chabot-worker-handoff.md) | ジョブ API 契約・入力予算・システム間連携 |
 | **運用・配備** | [運用手順](docs/operations.md) / [本番デプロイ構成](docs/production-deployment.md) | `dev`/`prod` 分離、systemd 常駐管理、疎通確認 |
 
