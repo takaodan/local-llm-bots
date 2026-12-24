@@ -68,6 +68,8 @@ data: {"reason":"stop","ttft_ms":150,"eval_count":10,"load_duration_ms":0.6,"pro
 
 ## 配置と運用
 
+ユーザーサービスの稼働確認と接続障害の切り分けは[運用・連携の引き継ぎ](assistant-handoff.md)を参照する。
+
 [systemd設定例](../deploy/systemd/llm-assistant.service)はコードを /opt/local-llm-bots に配置した場合の例。
 人格ファイルは動的サービスユーザーから読み取り可能にし、トークンを含む環境ファイルは管理者のみ読み取り可能にする。
 共通設定ファイルには上記のモデル関連3変数だけを記載し、既存ワーカーの実効値と一致することを確認する。ワーカーの認証情報は共有しない。
