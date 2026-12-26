@@ -37,6 +37,34 @@ class OllamaStreamTests(unittest.TestCase):
         self.assertEqual(second.args[0].full_url, "http://example.invalid/api/chat")
         self.assertEqual(second.kwargs["timeout"], 12)
 
+    def test_batch_and_stream_report_the_same_content_errors(self):
+        for payload, reason in (
+            (b"[]", "応答がJSONオブジェクトではありません"),
+            (encode_chunk(None, True), "回答本文の形式が不正です"),
+            (encode_chunk("  ", True), "回答本文が空です"),
+        ):
+            for stream in (False, True):
+                with self.subTest(stream=stream, reason=reason):
+                    response = io.BytesIO(payload)
+                    self.urlopen.return_value = response
+                    with self.assertRaisesRegex(ValueError, reason):
+                        if stream:
+                            list(generate_stream(self.messages))
+                        else:
+                            generate(self.messages)
+                    self.assertTrue(response.closed)
+
+    def test_stream_validates_intermediate_content_after_first_delta(self):
+        response = io.BytesIO(
+            encode_chunk("先頭") + encode_chunk(None) + encode_chunk("完了", True)
+        )
+        self.urlopen.return_value = response
+        stream = generate_stream(self.messages)
+        self.assertEqual(next(stream)["message"]["content"], "先頭")
+        with self.assertRaisesRegex(ValueError, "回答本文の形式が不正です"):
+            next(stream)
+        self.assertTrue(response.closed)
+
     def test_incremental_read_preserves_spaces_and_final_metrics(self):
         first = encode_chunk("こんにちは")
         final = encode_chunk("", True, done_reason="stop", eval_count=3, load_duration=42)
