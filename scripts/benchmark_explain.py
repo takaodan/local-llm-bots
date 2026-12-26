@@ -3,10 +3,14 @@
 import argparse
 from datetime import datetime
 import re
-import json
 from pathlib import Path
 import sys
 import time
+
+if __package__:
+    from .benchmark_common import write_jsonl
+else:
+    from benchmark_common import write_jsonl
 
 CASES = {
     "explain": [
@@ -75,8 +79,7 @@ def main(argv=None):
             except (OSError, ValueError) as error:
                 row["error"] = str(error)
             row["seconds"] = round(time.monotonic() - start, 2)
-            output.write(json.dumps(row, ensure_ascii=False) + "\n")
-            output.flush()
+            write_jsonl(output, row)
 
 
 if __name__ == "__main__":

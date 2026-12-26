@@ -1,12 +1,13 @@
 """同じ投稿とseedで従来・現行の解説を比較。"""
 import argparse
-import json
 from pathlib import Path
 import sys
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 from local_llm_bots.model.prompts import build_messages
 
 CASES = {
@@ -84,12 +85,10 @@ def main():
                                repeat_penalty=1.1, seed=args.seed)
                 payload = dict(model="gemma4:e4b-it-qat", messages=messages,
                                stream=False, think=False, options=options)
-                request = urllib.request.Request(args.url + "/api/chat", json.dumps(payload).encode(),
-                                                 {"Content-Type":"application/json"})
-                with urllib.request.urlopen(request, timeout=90) as response:
-                    result = json.load(response)
+                request = chat_request(args.url, payload)
+                result = read_chat_result(request, timeout=90)
                 result.update(limit=limit, case=name, variant=variant, seed=args.seed, prompt=messages[0]["content"])
-                print(json.dumps(result, ensure_ascii=False), file=output, flush=True)
+                write_jsonl(output, result)
                 print(name, variant, limit, result["eval_count"], result["done_reason"], flush=True)
 
 

@@ -77,6 +77,26 @@ def _chat_request(
     )
 
 
+def _response_object(value: object) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("応答がJSONオブジェクトではありません")
+    return value
+
+
+def _response_content(response: dict) -> str:
+    message = response.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        raise ValueError("回答本文の形式が不正です")
+    return message["content"]
+
+
+def _validate_output(final: dict, *, has_content: bool, allow_empty_on_limit: bool) -> None:
+    # 再試行を判断する呼び出し元に限り、出力上限による空回答を許可
+    if has_content or (allow_empty_on_limit and final.get("done_reason") == "length"):
+        return
+    raise ValueError("回答本文が空です")
+
+
 def generate(
     messages: list[dict[str, str]],
     *,
@@ -98,16 +118,14 @@ def generate(
         repeat_penalty=repeat_penalty, seed=seed, think=think,
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        result = json.load(response)
+        result = _response_object(json.load(response))
 
-    if not isinstance(result, dict):
-        raise ValueError("応答がJSONオブジェクトではありません")
-
-    message = result.get("message")
-    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-        raise ValueError("回答本文の形式が不正です")
-    if not message["content"].strip() and not (allow_empty_on_limit and result.get("done_reason") == "length"):
-        raise ValueError("回答本文が空です")
+    content = _response_content(result)
+    _validate_output(
+        result,
+        has_content=bool(content.strip()),
+        allow_empty_on_limit=allow_empty_on_limit,
+    )
     if result.get("done") is not True:
         raise ValueError("生成が完了していません")
 
@@ -143,21 +161,21 @@ def generate_stream(
         for line in response:
             if not line.strip():
                 continue
-            chunk = json.loads(line)
-            if not isinstance(chunk, dict):
-                raise ValueError("応答がJSONオブジェクトではありません")
+            chunk = _response_object(json.loads(line))
             if "error" in chunk:
                 raise ValueError("ストリーミング生成に失敗しました")
             if not isinstance(chunk.get("done"), bool):
                 raise ValueError("生成完了フラグが不正です")
 
-            message = chunk.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-                raise ValueError("回答本文の形式が不正です")
-            has_content = has_content or bool(message["content"].strip())
+            # 先に本文が届いた場合も、後続チャンクの形式を毎回検証
+            content = _response_content(chunk)
+            has_content = has_content or bool(content.strip())
             if chunk["done"]:
-                if not has_content and not (allow_empty_on_limit and chunk.get("done_reason") == "length"):
-                    raise ValueError("回答本文が空です")
+                _validate_output(
+                    chunk,
+                    has_content=has_content,
+                    allow_empty_on_limit=allow_empty_on_limit,
+                )
                 break
             yield chunk
         else:

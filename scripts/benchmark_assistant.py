@@ -2,11 +2,14 @@
 
 import argparse
 from dataclasses import replace
-import json
 from pathlib import Path
 import sys
 import time
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.benchmark_common import write_jsonl
 from local_llm_bots.assistant.chat import events
 from local_llm_bots.assistant.persona import Settings, load_persona
 from local_llm_bots.assistant.validation import validate
@@ -56,7 +59,7 @@ def main():
                   "num_predict": predict, "temperature": temperature}
         try:
             for row in conversation(settings, questions):
-                print(json.dumps({**config, **row}, ensure_ascii=False), flush=True)
+                write_jsonl(sys.stdout, {**config, **row})
         except (OSError, ValueError) as exc:
             sys.exit(f"測定中断 {config} {exc}")
 

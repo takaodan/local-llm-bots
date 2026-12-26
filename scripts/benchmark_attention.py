@@ -11,7 +11,10 @@ import time
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 from local_llm_bots.model.prompts import messages_for_mode
 
 
@@ -62,10 +65,8 @@ def measure(args, phase, case, messages, limit, trial, output):
             payload = dict(model=args.model, messages=messages, stream=False, think=False,
                            options=dict(num_ctx=4096, num_predict=limit, seed=42,
                                         temperature=0.2, repeat_penalty=1.1))
-            req = urllib.request.Request(f"http://{host}/api/chat", json.dumps(payload).encode(),
-                                         {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=300) as response:
-                result = json.load(response)
+            req = chat_request(f"http://{host}", payload)
+            result = read_chat_result(req, timeout=300)
             with urllib.request.urlopen(f"http://{host}/api/ps") as response:
                 placement = json.load(response)["models"]
             return dict(phase=phase, case=case, trial=trial, version=version,
@@ -88,7 +89,7 @@ def main():
             for trial in range(1, args.trials + 1):
                 for case, messages, limit in cases():
                     row = measure(args, phase, case, messages, limit, trial, args.output)
-                    print(json.dumps(row, ensure_ascii=False), file=stream, flush=True)
+                    write_jsonl(stream, row)
                     print(phase, case, trial, flush=True)
 
 

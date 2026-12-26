@@ -14,6 +14,11 @@ import random
 import urllib.error
 import urllib.request
 
+if __package__:
+    from .benchmark_common import write_jsonl
+else:
+    from benchmark_common import write_jsonl
+
 
 RUBRIC = """あなたは日本語の技術投稿解説を評価する採点者です。
 投稿と回答だけを根拠に、回答を次の4項目で採点してください。
@@ -218,8 +223,7 @@ def main(argv=None):
                 scored["evaluation_error"] = {"type": type(error).__name__}
                 LOGGER.exception("%s行目の採点に失敗", line_number)
             scored["evaluation_seconds"] = round(time.monotonic() - started, 2)
-            output.write(json.dumps(scored, ensure_ascii=False) + "\n")
-            output.flush()
+            write_jsonl(output, scored)
     finally:
         output.close()
 

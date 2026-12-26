@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import copy
 import io
 import json
@@ -28,6 +29,61 @@ class Response(io.BytesIO):
 
 
 class WorkerTests(unittest.TestCase):
+    @patch("local_llm_bots.worker.runner.generate", side_effect=IncompleteRead(b"partial"))
+    def test_interrupted_generation_reports_failure(self, generate):
+        api = Mock()
+        with patch("sys.stderr", io.StringIO()) as stderr:
+            process_one(api, job(), model="test", ollama_url="", timeout=90)
+        self.assertIn("reason=connection_error", stderr.getvalue())
+        self.assertNotIn("partial", stderr.getvalue())
+        self.assertEqual(api.submit.call_args.args[1], {
+            "status": "failed", "errorCode": "generation_failed",
+        })
+
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_image_download_consumes_lease(self, generate):
+        value = job()
+        value["targetPost"]["images"] = [{"id": 1}]
+        start = datetime.now(timezone.utc)
+        value["leaseExpiresAt"] = (start + timedelta(seconds=10)).isoformat()
+        generate.return_value = {"message": {"content": "完了"}}
+        for elapsed in (7, 10, 11):
+            with self.subTest(elapsed=elapsed), patch("local_llm_bots.worker.runner.datetime") as clock:
+                clock.fromisoformat = datetime.fromisoformat
+                clock.now.return_value = start
+                api = Mock()
+
+                def download(*args, **kwargs):
+                    clock.now.return_value = start + timedelta(seconds=elapsed)
+                    return b"image"
+
+                api.fetch_image.side_effect = download
+                generate.reset_mock()
+                with patch("sys.stderr", io.StringIO()):
+                    process_one(api, value, model="test", ollama_url="", timeout=90)
+                if elapsed < 10:
+                    self.assertEqual(generate.call_args.kwargs["timeout"], 3)
+                    api.submit.assert_called_once()
+                else:
+                    generate.assert_not_called()
+                    api.submit.assert_not_called()
+
+    @patch("urllib.request.urlopen")
+    def test_image_timeout_is_bounded_by_lease_and_api(self, urlopen):
+        api = WorkerApi("http://example.invalid", "test", timeout=10)
+        for remaining, expected in ((3, 3), (20, 10)):
+            urlopen.return_value = Response(b"image")
+            api.fetch_image("job", 1, timeout=remaining)
+            self.assertEqual(urlopen.call_args.kwargs["timeout"], expected)
+
+    @patch("urllib.request.urlopen", side_effect=IncompleteRead(b"partial"))
+    def test_interrupted_result_submission_is_retried(self, urlopen):
+        api = WorkerApi("http://example.invalid", "test")
+        with self.assertRaises(ApiError):
+            process_one(api, job(), model="test", ollama_url="", timeout=90,
+                        fixed_response="完了", sleep=Mock())
+        self.assertEqual(urlopen.call_count, 3)
+
     @patch("local_llm_bots.worker.runner.generate")
     def test_two_message_retry_preserves_post_prefix(self, generate):
         for mode in ("explain", "evaluate", "followup"):
@@ -602,14 +658,17 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("reason=image_fetch_error", stderr.getvalue())
         self.assertEqual(api.submit.call_args.args[1], {"status": "failed", "errorCode": "generation_failed"})
 
-    @patch("local_llm_bots.worker.runner.generate", side_effect=TimeoutError())
-    def test_generation_failure_reports_failure(self, generate):
-        api = Mock()
-        with patch("sys.stderr", io.StringIO()):
-            process_one(api, job(), model="gemma3:4b", ollama_url="http://localhost:11434", timeout=90)
-        self.assertEqual(api.submit.call_args.args[1], {
-            "status": "failed", "errorCode": "generation_failed",
-        })
+    def test_generation_failure_reports_network_reason(self):
+        for error, reason in [(TimeoutError(), "timeout"), (OSError(), "connection_error")]:
+            with self.subTest(error=type(error).__name__):
+                api = Mock()
+                with patch("local_llm_bots.worker.runner.generate", side_effect=error), \
+                        patch("sys.stderr", io.StringIO()) as stderr:
+                    process_one(api, job(), model="test", ollama_url="", timeout=90)
+                self.assertIn(f"reason={reason}", stderr.getvalue())
+                self.assertEqual(api.submit.call_args.args[1], {
+                    "status": "failed", "errorCode": "generation_failed",
+                })
 
     @patch("local_llm_bots.worker.runner.generate", side_effect=ValueError("回答本文が空です"))
     def test_empty_answer_logs_reason(self, generate):
