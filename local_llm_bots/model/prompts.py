@@ -2,6 +2,9 @@
 
 import json
 import re
+from typing import cast
+
+from .explanation import ExplanationInput
 
 
 SYSTEM_PROMPT = (
@@ -121,7 +124,7 @@ def resolve_mode(body, mode="auto"):
     return "explain"
 
 
-def requires_thinking(job, mode):
+def requires_thinking(job: ExplanationInput, mode):
     """通常要約の速度を維持しつつ、多段推論や厳密制約が必要な依頼のみ思考を有効化。"""
     if mode == "explain":
         return False
@@ -141,7 +144,7 @@ def requires_thinking(job, mode):
     )
 
 
-def has_images(job):
+def has_images(job: ExplanationInput):
     target_images = job.get("targetPost", {}).get("images") or []
     parent = job.get("parentPost")
     parent_images = (parent.get("images") or []) if isinstance(parent, dict) else []
@@ -180,7 +183,7 @@ CONTEXT_OR_CODE_RE = re.compile(
 )
 
 
-def is_general_topic(job):
+def is_general_topic(job: ExplanationInput):
     target = job["targetPost"]
     text = (target.get("body") or "").strip()
     if not text or len(text) > GENERAL_TOPIC_LIMIT or CONTEXT_OR_CODE_RE.search(text):
@@ -201,7 +204,7 @@ def is_general_topic(job):
     return bool(TOPIC_END_RE.fullmatch(text.rstrip("。．！？!?").rstrip()))
 
 
-def resolve_job_mode(job, mode="auto"):
+def resolve_job_mode(job: ExplanationInput, mode="auto"):
     if mode == "auto" and is_general_topic(job):
         return "general_topic"
     if job.get("schemaVersion") == 2:
@@ -216,11 +219,11 @@ def resolve_job_mode(job, mode="auto"):
     return resolve_mode(job["targetPost"].get("body") or "", mode)
 
 
-def build_messages(job, mode="auto"):
+def build_messages(job: ExplanationInput, mode="auto"):
     return messages_for_mode(job, resolve_job_mode(job, mode))
 
 
-def messages_for_mode(job, mode):
+def messages_for_mode(job: ExplanationInput, mode):
     if job.get("schemaVersion") == 2 and job["kind"] == "followup":
         return structured_followup_messages(job)
     messages = post_messages(job, mode)
@@ -234,7 +237,7 @@ def messages_for_mode(job, mode):
 HISTORY_NOTICE = "一部の古い会話は省略されています。欠けた内容を推測しないでください。"
 
 
-def history_was_omitted(job):
+def history_was_omitted(job: ExplanationInput):
     history = job.get("truncation", {}).get("history")
     if not isinstance(history, dict):
         return False
@@ -247,7 +250,7 @@ def history_was_omitted(job):
     )
 
 
-def structured_followup_messages(job):
+def structured_followup_messages(job: ExplanationInput):
     # 毎ターン変わる履歴のバイト数や位置を投稿の共通部分から除外
     context = {
         "targetPost": job["targetPost"],
@@ -270,14 +273,14 @@ def structured_followup_messages(job):
         {"role": message["role"], "content": message["content"]}
         for message in job["history"]
     )
-    question = job["question"]
+    question = cast(str, job["question"])
     if history_was_omitted(job):
         question = HISTORY_NOTICE + "\n" + question
     messages.append({"role": "user", "content": question})
     return messages
 
 
-def post_messages(job, mode):
+def post_messages(job: ExplanationInput, mode):
     parts = []
     target_body = job["targetPost"].get("body") or ""
     topic = mode == "evaluate"

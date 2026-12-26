@@ -2,7 +2,6 @@
 
 import argparse
 import base64
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 import json
@@ -10,8 +9,9 @@ import os
 import re
 import sys
 import time
-from typing import Optional
+from typing import Optional, cast
 
+from ..model.explanation import ExplanationInput, GenerationOptions, WorkerJob
 from ..model.ollama import (
     configured_model,
     configured_num_ctx,
@@ -40,15 +40,6 @@ from .evaluation_log import evaluation_record
 from .metrics import aggregate_metrics, attempt_metrics
 
 
-@dataclass(frozen=True)
-class GenerationOptions:
-    num_ctx: int
-    num_predict: int
-    think: Optional[bool]
-    temperature: float = 0.2
-    repeat_penalty: float = 1.1
-
-
 def remaining_lease(expires: datetime) -> float:
     remaining = (expires - datetime.now(timezone.utc)).total_seconds()
     if remaining <= 0:
@@ -56,7 +47,7 @@ def remaining_lease(expires: datetime) -> float:
     return remaining
 
 
-def fetch_job_images(api, job, *, expires=None):
+def fetch_job_images(api, job: WorkerJob, *, expires: Optional[datetime] = None) -> list[str]:
     """元投稿・親投稿の添付画像をメモリ上だけで取得し、Base64文字列の配列で返す。"""
     if api is None:
         return []
@@ -96,7 +87,7 @@ def retry_instruction(mode, think):
 
 
 def generate_explanation(
-    job,
+    job: ExplanationInput,
     *,
     model,
     ollama_url,
@@ -179,7 +170,9 @@ def generate_explanation(
             messages = fit_context(messages, options.num_ctx, num_predict, **fit_options)
             record["retry_messages"] = messages
         body = result["message"]["content"].strip()
-        if mode == "followup" and re.search(r"JSON(?:形式)?(?:だけ|のみ)", job.get("question", ""), re.I):
+        if mode == "followup" and re.search(
+            r"JSON(?:形式)?(?:だけ|のみ)", cast(str, job.get("question", "")), re.I
+        ):
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", body, re.I | re.S)
             if fenced:
                 candidate = fenced.group(1).strip()
@@ -203,7 +196,7 @@ def generate_explanation(
     return explanation
 
 
-def process_one(api, job, *, model, ollama_url, timeout, fixed_response=None, sleep=time.sleep):
+def process_one(api, job: WorkerJob, *, model, ollama_url, timeout, fixed_response=None, sleep=time.sleep):
     """1ジョブを処理し、結果を最大3回送信する。送信不能なら例外で停止する。"""
     expires = datetime.fromisoformat(job["leaseExpiresAt"].replace("Z", "+00:00"))
     lease_seconds = (expires - datetime.now(timezone.utc)).total_seconds()

@@ -3,6 +3,81 @@
 解説ワーカー、対話アシスタント、CLI で共通の処理を再利用し、変更の影響を追いやすくする。
 利用先との互換性と、これまでに調整した回答品質・推論性能を各段階で確認する。
 
+## 変更前後の構成
+
+開始時点の `331876a` と、第2段階のローカル変更を含む構成を比較する。
+解説処理に関係するファイルを抜粋した。第3段階以降の配置候補は「設計の方向性」に記載する。
+
+### 変更前（331876a）
+
+```text
+local_llm_bots/
+├── model/
+│   ├── prompts.py       モード判定・プロンプト構築
+│   └── ollama.py        推論リクエスト・応答検証
+└── worker/
+    ├── api.py           ジョブ通信・入力検証
+    ├── runner.py        実行管理・入力予算・推論・再試行・計測集計
+    └── evaluation_log.py  評価ログの保存
+```
+
+### 変更後（第2段階）
+
+```text
+local_llm_bots/
+├── model/
+│   ├── explanation.py   新規  投稿・画像・履歴・ジョブの型と生成設定
+│   ├── prompts.py       変更  解説入力の型を明示
+│   └── ollama.py        維持  推論リクエスト・応答検証
+└── worker/
+    ├── api.py           変更  ジョブの型を明示・通信切断と画像取得期限に対応
+    ├── runner.py        変更  実行管理・推論・再試行・リース残時間の確認
+    ├── context.py       新規  出力枠の決定・入力の見積もり・履歴調整
+    ├── metrics.py       新規  試行ごとの計測値抽出・合計の算出
+    └── evaluation_log.py  維持  評価ログの保存
+```
+
+### 解説生成の呼び出し関係
+
+ワーカー、解説 CLI、ベンチマークはいずれも `runner.generate_explanation()` を呼び出す。
+図の矢印は主な呼び出し先を示す。緑色は新しく処理を移したファイルを表す。設定と型を定義する `model/explanation.py` は処理の経路に含めていない。
+
+```mermaid
+flowchart TB
+    subgraph before["変更前"]
+        B["runner.py<br/>generate_explanation()"]
+        B --> BC["runner.py 内の関数<br/>入力予算・履歴調整"]
+        B --> BO["ollama.py<br/>generate()"]
+        B --> BM["runner.py 内<br/>計測・集計・再試行判断"]
+    end
+    subgraph after["変更後"]
+        A["runner.py<br/>generate_explanation()"]
+        A --> AC["context.py<br/>入力予算・履歴調整"]
+        A --> AO["ollama.py<br/>generate()"]
+        A --> AM["metrics.py<br/>計測値の抽出・集計"]
+        A --> AR["runner.py 内の関数<br/>再試行の上限・指示文"]
+    end
+    style AC fill:#d1fae5,stroke:#047857,color:#064e3b
+    style AM fill:#d1fae5,stroke:#047857,color:#064e3b
+```
+
+### 機能から関数を探す
+
+| 機能 | 変更前の定義場所 | 第2段階の定義場所 |
+|---|---|---|
+| 出力上限を決める | `runner.py` | [context.py](../local_llm_bots/worker/context.py) の `output_limit()` |
+| 画像を含む入力を見積もる | `runner.py` | `context.py` の `estimate_message_tokens()`、`estimate_input_tokens()`、`IMAGE_TOKEN_BUDGET` |
+| 古い履歴を削り、指示を加える | `runner.py` | `context.py` の `fit_context()`、`add_user_instruction()` |
+| 試行ごとの計測値を取り出す | `generate_explanation()` 内に記述 | [metrics.py](../local_llm_bots/worker/metrics.py) の `attempt_metrics()` と `METRIC_KEYS` |
+| 再試行を含めて集計する | `runner.py` | `metrics.py` の `aggregate_metrics()` |
+| 再試行の上限と指示文を決める | `generate_explanation()` 内に記述 | [runner.py](../local_llm_bots/worker/runner.py) の `retry_limit()`、`retry_instruction()` |
+| リース残時間を確認する | `process_one()` で生成開始前に算出 | `runner.py` の `remaining_lease()` で各画像の取得前と入力調整後にも確認 |
+| 生成設定を管理する | 記録用の辞書と推論引数に設定値を記述 | 第1段階で `runner.py` に `GenerationOptions` を導入し、第2段階で [explanation.py](../local_llm_bots/model/explanation.py) に移動 |
+| 投稿・履歴・ジョブの構造を示す | 各関数で辞書のキーを参照 | `explanation.py` に `Image`、`Post`、`HistoryMessage`、`ExplanationInput`、`WorkerJob` を定義 |
+
+例えば、履歴をどこまで残すかは `context.py`、出力上限に達した後の再試行は `runner.py` で確認できる。
+投稿の型は `explanation.py` にまとまった。受信した値の検証は引き続き [api.py](../local_llm_bots/worker/api.py) の `validate_job()` が担う。
+
 ## 維持する動作
 
 | 対象 | 変更前後で確認する項目 |
@@ -80,3 +155,15 @@
 各入力で通常応答と初回上限到達を模擬し、160 ケースの結果と、再試行を含む送信本文 213 件が一致した。
 
 この時間は固定応答を使ったローカル処理の計測値。実モデルの回答品質、推論速度、キャッシュ再利用、VRAM 使用量は未検証。
+
+## 第2段階のローカル検証記録
+
+比較元は `ec129a3`。投稿・画像・会話履歴を含む解説入力と、リース情報を持つワーカージョブを
+[解説用の型定義](../local_llm_bots/model/explanation.py)にまとめた。
+追加質問では投稿全体がプロンプトに入るため、入力は `TypedDict` で定義し、受信した辞書をそのまま使う。
+実行時の検証は引き続き `validate_job()` が担う。生成設定は変更不可のデータクラスとして維持した。
+
+画像のみの投稿で本文の欠落・null・空文字と追加項目を保持すること、投稿 ID のない手動入力を扱えることをテストに追加した。
+単体テストは 129 件成功、管理者権限が必要な 2 件はスキップ。
+第1段階と同じ 160 ケースの結果と送信本文 213 件は、比較元および `331876a` と一致した。
+11 回の CPU 時間中央値は変更前 131.59 ms、変更後 130.83 ms。実モデルの性能判定は保留中。

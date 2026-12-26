@@ -3,9 +3,12 @@
 from datetime import datetime
 from http.client import IncompleteRead
 import json
+from typing import Optional, cast
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from ..model.explanation import WorkerJob
 
 MAX_HISTORY_MESSAGES = 12
 MAX_IMAGES_PER_POST = 2
@@ -55,7 +58,7 @@ def _required_string(value, name):
     return value
 
 
-def validate_job(value):
+def validate_job(value) -> WorkerJob:
     if not isinstance(value, dict):
         raise ValueError("ジョブの形式が不正です")
     for key in ("jobId", "leaseToken", "leaseExpiresAt"):
@@ -106,7 +109,7 @@ def validate_job(value):
         raise ValueError("リース期限が不正です") from error
     if expires.tzinfo is None:
         raise ValueError("リース期限にタイムゾーンがありません")
-    return value
+    return cast(WorkerJob, value)
 
 
 class WorkerApi:
@@ -141,7 +144,7 @@ class WorkerApi:
         except (OSError, IncompleteRead, json.JSONDecodeError) as error:
             raise ApiError("API通信またはJSON応答に失敗しました") from error
 
-    def claim(self):
+    def claim(self) -> Optional[WorkerJob]:
         value = self._post("/api/bot-worker/jobs/claim", {
             "schemaVersion": 2,
             "maxHistoryMessages": MAX_HISTORY_MESSAGES,
@@ -176,7 +179,7 @@ class WorkerApi:
         except (OSError, IncompleteRead) as error:
             raise ApiError("画像取得に失敗しました") from error
 
-    def submit(self, job, result):
+    def submit(self, job: WorkerJob, result):
         job_id = urllib.parse.quote(job["jobId"], safe="")
         self._post(f"/api/bot-worker/jobs/{job_id}/result", {
             "leaseToken": job["leaseToken"], **result,

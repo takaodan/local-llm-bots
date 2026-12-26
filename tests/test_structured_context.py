@@ -24,6 +24,26 @@ class StructuredContextTests(unittest.TestCase):
                            "history": {"omittedMessages": 0, "messages": []}},
         }
 
+    def test_image_only_post_preserves_missing_and_null_fields(self):
+        for body in ({}, {"body": None}, {"body": ""}):
+            with self.subTest(body=body):
+                job = self.job()
+                job["targetPost"] = {
+                    "id": 2,
+                    "images": [{"id": "cover", "width": None}, {"id": 3}],
+                    "extra": {"version": 1},
+                    **body,
+                }
+                original = copy.deepcopy(job)
+                messages = build_messages(validate_job(job))
+                context = json.loads(messages[1]["content"].split("\n", 1)[1])
+                self.assertEqual(context["targetPost"], original["targetPost"])
+                self.assertEqual(job, original)
+
+    def test_manual_explanation_accepts_body_without_job_fields(self):
+        messages = build_messages({"targetPost": {"body": "同期の試験結果です。"}})
+        self.assertIn("同期の試験結果です。", messages[-1]["content"])
+
     def test_growing_history_preserves_prefix(self):
         from scripts.benchmark_followup_cache import turns
 
