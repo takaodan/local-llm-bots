@@ -1,6 +1,10 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock
@@ -9,6 +13,27 @@ from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 
 
 class BenchmarkCommonTests(unittest.TestCase):
+    def test_benchmark_entry_points(self):
+        root = Path(__file__).resolve().parents[1]
+        scripts = root / "scripts"
+        names = (
+            "benchmark_assistant", "benchmark_attention", "benchmark_context_limit",
+            "benchmark_explain", "benchmark_explanation_quality", "benchmark_followup_cache",
+            "benchmark_worker_history", "evaluate_benchmark",
+        )
+        with tempfile.TemporaryDirectory() as outside:
+            for name in names:
+                for cwd, args in (
+                    (outside, [str(scripts / f"{name}.py")]),
+                    (root, ["-m", f"scripts.{name}"]),
+                ):
+                    with self.subTest(args=args):
+                        result = subprocess.run(
+                            [sys.executable, "-E", *args, "--help"],
+                            cwd=cwd, capture_output=True, text=True, timeout=10,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_jsonl_preserves_missing_null_zero_and_embedded_newline(self):
         output = io.StringIO()
         output.flush = Mock()

@@ -11,7 +11,9 @@ import time
 import urllib.error
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 from local_llm_bots.model.prompts import messages_for_mode
 

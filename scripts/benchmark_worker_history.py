@@ -7,7 +7,9 @@ import sys
 import time
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts.benchmark_common import write_jsonl
 from local_llm_bots.worker.api import validate_job
 from local_llm_bots.worker.runner import generate_explanation

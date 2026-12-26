@@ -6,6 +6,9 @@ from pathlib import Path
 import sys
 import time
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts.benchmark_common import write_jsonl
 from local_llm_bots.assistant.chat import events
 from local_llm_bots.assistant.persona import Settings, load_persona

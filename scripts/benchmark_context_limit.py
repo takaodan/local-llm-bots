@@ -1,10 +1,14 @@
 """履歴12件の合成入力でコンテキスト境界を測定。"""
 import argparse
 from pathlib import Path
+import sys
 import time
 import urllib.error
 
-from benchmark_worker_history import cases, make_job
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.benchmark_worker_history import cases, make_job
 from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 from local_llm_bots.model.prompts import build_messages
 

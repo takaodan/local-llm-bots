@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.benchmark_common import write_jsonl
 from local_llm_bots.model.ollama import configured_model, configured_url
