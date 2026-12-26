@@ -231,10 +231,8 @@ def process_one(api, job: WorkerJob, *, model, ollama_url, timeout, fixed_respon
         reason = "generation_error"
         if isinstance(error, ApiError):
             reason = "image_fetch_error"
-        elif isinstance(error, TimeoutError):
-            reason = "timeout"
         elif isinstance(error, (OSError, IncompleteRead)):
-            reason = "connection_error"
+            reason = "timeout" if isinstance(error, TimeoutError) else "connection_error"
         elif type(error) is ValueError:
             reason = safe_reasons.get(str(error), "invalid_response")
         elif isinstance(error, KeyError):

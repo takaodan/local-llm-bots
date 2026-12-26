@@ -658,14 +658,17 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("reason=image_fetch_error", stderr.getvalue())
         self.assertEqual(api.submit.call_args.args[1], {"status": "failed", "errorCode": "generation_failed"})
 
-    @patch("local_llm_bots.worker.runner.generate", side_effect=TimeoutError())
-    def test_generation_failure_reports_failure(self, generate):
-        api = Mock()
-        with patch("sys.stderr", io.StringIO()):
-            process_one(api, job(), model="gemma3:4b", ollama_url="http://localhost:11434", timeout=90)
-        self.assertEqual(api.submit.call_args.args[1], {
-            "status": "failed", "errorCode": "generation_failed",
-        })
+    def test_generation_failure_reports_network_reason(self):
+        for error, reason in [(TimeoutError(), "timeout"), (OSError(), "connection_error")]:
+            with self.subTest(error=type(error).__name__):
+                api = Mock()
+                with patch("local_llm_bots.worker.runner.generate", side_effect=error), \
+                        patch("sys.stderr", io.StringIO()) as stderr:
+                    process_one(api, job(), model="test", ollama_url="", timeout=90)
+                self.assertIn(f"reason={reason}", stderr.getvalue())
+                self.assertEqual(api.submit.call_args.args[1], {
+                    "status": "failed", "errorCode": "generation_failed",
+                })
 
     @patch("local_llm_bots.worker.runner.generate", side_effect=ValueError("回答本文が空です"))
     def test_empty_answer_logs_reason(self, generate):
