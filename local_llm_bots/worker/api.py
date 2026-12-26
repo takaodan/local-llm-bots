@@ -1,6 +1,7 @@
 """ジョブAPIへの通信と応答検証。"""
 
 from datetime import datetime
+from http.client import IncompleteRead
 import json
 import urllib.error
 import urllib.parse
@@ -46,6 +47,8 @@ def _validate_images(images, name):
         if image.get("sizeBytes") is not None and image["sizeBytes"] > MAX_IMAGE_BYTES:
             raise ValueError(f"{name} が大きすぎます")
     return images
+
+
 def _required_string(value, name):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} が不正です")
@@ -135,7 +138,7 @@ class WorkerApi:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             raise ApiError(f"API HTTP {error.code}") from error
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+        except (OSError, IncompleteRead, json.JSONDecodeError) as error:
             raise ApiError("API通信またはJSON応答に失敗しました") from error
 
     def claim(self):
@@ -146,7 +149,10 @@ class WorkerApi:
         })
         return None if value is None else validate_job(value)
 
-    def fetch_image(self, job_id, image_id):
+    def fetch_image(self, job_id, image_id, *, timeout=None):
+        if timeout is None:
+            timeout = self.timeout
+        timeout = min(self.timeout, timeout)
         encoded_job_id = urllib.parse.quote(str(job_id), safe="")
         encoded_image_id = urllib.parse.quote(str(image_id), safe="")
         request = urllib.request.Request(
@@ -158,7 +164,7 @@ class WorkerApi:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 if response.status != 200:
                     raise ApiError(f"API HTTP {response.status}")
                 data = response.read(MAX_IMAGE_BYTES + 1)
@@ -167,7 +173,7 @@ class WorkerApi:
                 return data
         except urllib.error.HTTPError as error:
             raise ApiError(f"API HTTP {error.code}") from error
-        except (urllib.error.URLError, TimeoutError) as error:
+        except (OSError, IncompleteRead) as error:
             raise ApiError("画像取得に失敗しました") from error
 
     def submit(self, job, result):
