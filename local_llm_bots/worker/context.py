@@ -2,7 +2,7 @@
 
 import re
 
-from ..model.prompts import HISTORY_NOTICE
+from ..model.prompt_templates import HISTORY_NOTICE
 
 
 # 実測(512x384で+90, 1280x720で+407)に対し安全側の見積もりを確保

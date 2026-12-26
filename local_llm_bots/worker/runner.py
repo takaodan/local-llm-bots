@@ -25,6 +25,8 @@ from ..model.prompts import (
     attach_images,
     history_was_omitted,
     messages_for_mode,
+)
+from ..model.routing import (
     requires_thinking,
     resolve_job_mode,
 )

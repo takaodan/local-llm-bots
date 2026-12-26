@@ -135,7 +135,8 @@ flowchart LR
     M[将来の別モデル/学習済みモデル] -.-> D
 ```
 
-初版は `local_llm_bots/model/ollama.py` の `generate()` を再利用する。解説指示と入力組み立ては `model/prompts.py`、ジョブ通信は `integrations/chabot/api.py`、受信時の検証は `integrations/chabot/validation.py`、処理ループは `worker/runner.py` に置く。
+初版は `local_llm_bots/model/ollama.py` の `generate()` を再利用する。モード判定は `model/routing.py`、定型文は `model/prompt_templates.py`、入力の組み立ては `model/prompts.py` に置く。
+ジョブ通信は `integrations/chabot/api.py`、受信時の検証は `integrations/chabot/validation.py`、処理ループは `worker/runner.py` に置く。
 従来の `worker/api.py` 経由でも同じ実装を利用できる。
 CLIは単体の会話・測定用として維持する。検索結果を加える場合は入力組み立てに、モデルを変える場合は生成側に変更を閉じ込める。初版のジョブ形式にRAGや学習専用フィールドは設けない。
 

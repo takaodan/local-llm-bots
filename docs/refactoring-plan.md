@@ -5,8 +5,8 @@
 
 ## 変更前後の構成
 
-開始時点の `331876a` と、第3段階のローカル変更を含む構成を比較する。
-解説処理に関係するファイルを抜粋した。第4段階以降の配置候補は「設計の方向性」に記載する。
+開始時点の `331876a` と、第4段階のローカル変更を含む構成を比較する。
+解説処理に関係するファイルを抜粋した。第5段階以降の配置候補は「設計の方向性」に記載する。
 
 ### 変更前（331876a）
 
@@ -21,13 +21,15 @@ local_llm_bots/
     └── evaluation_log.py  評価ログの保存
 ```
 
-### 変更後（第3段階）
+### 変更後（第4段階）
 
 ```text
 local_llm_bots/
 ├── model/
 │   ├── explanation.py   新規  投稿・画像・履歴・ジョブの型と生成設定
-│   ├── prompts.py       変更  解説入力の型を明示
+│   ├── routing.py       新規  モード・思考の要否・話題の判定
+│   ├── prompt_templates.py  新規  システム指示・補足文・省略通知
+│   ├── prompts.py       変更  投稿・履歴・画像をメッセージに組み立て
 │   └── ollama.py        維持  推論リクエスト・応答検証
 ├── integrations/chabot/
 │   ├── api.py           移動  ジョブ取得・画像取得・結果送信
@@ -65,6 +67,28 @@ flowchart TB
 | `validate_job()` 内の v2 の質問・履歴・省略情報の検証 | 同ファイルの `_validate_v2_context()` |
 | `validate_job()` と `process_one()` の日時変換 | 同ファイルの `parse_lease_expiry()` |
 
+### 第4段階で分離した判定と定型文
+
+変更前は `model/prompts.py` がモードの選択、定型文の管理、メッセージの組み立てを担っていた。
+変更後も CLI やベンチマークから同じ関数を呼び出せる。以下の矢印は参照先を示す。
+
+```mermaid
+flowchart TB
+    W["worker/runner.py"] -->|"モードと思考設定"| R["model/routing.py"]
+    W -->|"選択済みのモード"| P["model/prompts.py"]
+    C["CLI・ベンチマーク"] -->|"従来の入口"| P
+    P -->|"モード・話題の判定"| R
+    P -->|"定型文"| T["model/prompt_templates.py"]
+    H["worker/context.py"] -->|"履歴の省略通知"| T
+```
+
+| 調整したい内容 | 第4段階の定義場所 |
+|---|---|
+| 解説・評価・追加質問の選択 | [routing.py](../local_llm_bots/model/routing.py) の `resolve_job_mode()`、`resolve_mode()`、`is_evaluation_request()` |
+| 一般的な話題、歴史・推移への該当、思考の要否 | 同ファイルの `is_general_topic()`、`is_historical_topic()`、`requires_thinking()` |
+| システム指示、画像の補足、履歴省略の通知 | [prompt_templates.py](../local_llm_bots/model/prompt_templates.py) の各定型文 |
+| 投稿の区切り、履歴・質問の順序、画像の添付位置 | [prompts.py](../local_llm_bots/model/prompts.py) の `post_messages()`、`structured_followup_messages()`、`attach_images()` |
+
 ### 解説生成の呼び出し関係
 
 ワーカー、解説 CLI、ベンチマークはいずれも `runner.generate_explanation()` を呼び出す。
@@ -91,7 +115,7 @@ flowchart TB
 
 ### 機能から関数を探す
 
-| 機能 | 変更前の定義場所 | 第3段階の定義場所 |
+| 機能 | 変更前の定義場所 | 第4段階の定義場所 |
 |---|---|---|
 | 出力上限を決める | `runner.py` | [context.py](../local_llm_bots/worker/context.py) の `output_limit()` |
 | 画像を含む入力を見積もる | `runner.py` | `context.py` の `estimate_message_tokens()`、`estimate_input_tokens()`、`IMAGE_TOKEN_BUDGET` |
@@ -205,3 +229,13 @@ flowchart TB
 固定応答の 160 ケースと送信本文 213 件は比較元および `331876a` と一致した。
 11 回の CPU 時間中央値は変更前 130.97 ms、変更後 130.50 ms。
 稼働中の API への接続と実モデルの推論性能は未検証。
+
+## 第4段階のローカル検証記録
+
+比較元は `8951b16`。旧形式と v2 の入力、画像のみの投稿、コード、空白や改行を含む 121 入力を
+自動・解説指定・評価指定の 3 通りで比較した。363 ケースすべてでモード、思考の要否、メッセージが一致した。
+内訳は解説 121 件、評価 85 件、追加質問 155 件、一般的な話題 2 件。
+
+固定応答の 160 ケースと送信本文 213 件は比較元および `331876a` と一致した。
+11 回の CPU 時間中央値は変更前 130.91 ms、変更後 131.14 ms。
+単体テストは 135 件成功、管理者権限が必要な 2 件はスキップ。実モデルの回答品質と性能は未検証。
