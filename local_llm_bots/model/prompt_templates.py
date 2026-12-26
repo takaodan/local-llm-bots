@@ -75,6 +75,7 @@ HISTORICAL_INSTRUCTION = (
 
 TRUNCATION_INSTRUCTION = "省略された本文の内容を推測しないでください。"
 IMAGE_ONLY_TEXT = "（本文なし・添付画像のみ）"
+IMAGE_ORDER = "添付画像は本文の掲載順です。先頭の{count}枚は対象投稿、残りは親投稿の画像です。"
 IMAGE_NOTE = "添付画像の内容も踏まえ、"
 PARENT_INSTRUCTION = "親投稿は文脈としてのみ使ってください。"
 QUESTION_INSTRUCTION = "質問には具体的に答え、評価の依頼には根拠のある見立てを述べてください。"

@@ -16,8 +16,8 @@ class ExplanationPromptTests(unittest.TestCase):
         }
         messages = prompts.build_messages(job, "explain")
         self.assertEqual(messages[1]["content"], (
-            "<parent_post>\n 親\n\n</parent_post>\n\n"
             "<target_post>\n\t本文  \n</target_post>\n\n"
+            "<parent_post>\n 親\n\n</parent_post>\n\n"
             "要点と、その理由や成立条件を直接説明してください。"
             "添付画像の内容も踏まえ、親投稿は文脈としてのみ使ってください。"
         ))

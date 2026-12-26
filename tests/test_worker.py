@@ -29,6 +29,34 @@ class Response(io.BytesIO):
 
 
 class WorkerTests(unittest.TestCase):
+    @patch("local_llm_bots.worker.runner.generate")
+    def test_target_precedes_parent_in_text_and_images(self, generate):
+        import base64
+
+        generate.return_value = {"message": {"content": "説明"}, "done_reason": "stop"}
+        for kind in ("legacy", "legacy_followup", "explanation", "followup"):
+            with self.subTest(kind=kind):
+                value = job()
+                value["targetPost"]["images"] = [{"id": 3}, {"id": 1}]
+                value["parentPost"]["images"] = [{"id": 2}]
+                if kind == "legacy_followup":
+                    value["parentPost"]["id"] = value["postId"]
+                elif kind in ("explanation", "followup"):
+                    value.update(schemaVersion=2, kind=kind, history=[], truncation={})
+                    if kind == "followup":
+                        value["question"] = "画像の色は？"
+                api = Mock()
+                api.fetch_image.side_effect = lambda job_id, image_id, **kw: bytes([image_id])
+                process_one(api, value, model="test", ollama_url="", timeout=90)
+                messages = generate.call_args.args[0]
+                content = messages[1]["content"]
+                self.assertLess(content.index("対象の本文"), content.index("親の本文"))
+                self.assertIn("先頭の2枚は対象投稿", messages[0]["content"])
+                images = [base64.b64decode(image) for image in messages[1]["images"]]
+                self.assertEqual(images, [bytes([3]), bytes([1]), bytes([2])])
+                if kind == "followup":
+                    self.assertEqual(messages[-1]["content"], value["question"])
+
     @patch("local_llm_bots.worker.runner.generate", side_effect=IncompleteRead(b"partial"))
     def test_interrupted_generation_reports_failure(self, generate):
         api = Mock()

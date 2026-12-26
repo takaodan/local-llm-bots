@@ -56,12 +56,18 @@ def build_messages(job: ExplanationInput, mode="auto"):
 
 def messages_for_mode(job: ExplanationInput, mode):
     if job.get("schemaVersion") == 2 and job["kind"] == "followup":
-        return structured_followup_messages(job)
-    messages = post_messages(job, mode)
-    if job.get("schemaVersion") == 2:
-        messages[0]["content"] += templates.TRUNCATION_INSTRUCTION
-        messages[-1]["content"] += "\n省略情報\n" + json.dumps(
-            job["truncation"], ensure_ascii=False)
+        messages = structured_followup_messages(job)
+    else:
+        messages = post_messages(job, mode)
+        if job.get("schemaVersion") == 2:
+            messages[0]["content"] += templates.TRUNCATION_INSTRUCTION
+            messages[-1]["content"] += "\n省略情報\n" + json.dumps(
+                job["truncation"], ensure_ascii=False)
+
+    parent = job.get("parentPost")
+    target_images = job["targetPost"].get("images")
+    if target_images and parent and parent.get("images"):
+        messages[0]["content"] += templates.IMAGE_ORDER.format(count=len(target_images))
     return messages
 
 
@@ -78,6 +84,16 @@ def history_was_omitted(job: ExplanationInput):
     )
 
 
+def _ordered_context(value):
+    # キャッシュの共通部分を安定させ、画像配列は添付順を維持
+    if isinstance(value, dict):
+        keys = sorted(value, key=lambda key: (key != "targetPost", key))
+        return {key: _ordered_context(value[key]) for key in keys}
+    if isinstance(value, list):
+        return [_ordered_context(item) for item in value]
+    return value
+
+
 def structured_followup_messages(job: ExplanationInput):
     # 毎ターン変わる履歴のバイト数や位置を投稿の共通部分から除外
     context = {
@@ -91,7 +107,7 @@ def structured_followup_messages(job: ExplanationInput):
     messages = [
         {"role": "system", "content": templates.STRUCTURED_FOLLOWUP_PROMPT},
         {"role": "user", "content": "会話の対象と省略情報\n"
-         + json.dumps(context, ensure_ascii=False, sort_keys=True)},
+         + json.dumps(_ordered_context(context), ensure_ascii=False)},
     ]
     messages.extend(
         {"role": message["role"], "content": message["content"]}
@@ -113,18 +129,18 @@ def post_messages(job: ExplanationInput, mode):
         return [
             {"role": "system", "content": FOLLOWUP_PROMPT},
             {"role": "user", "content": (
-                f"<conversation_context>\n{parent_body}\n</conversation_context>\n\n"
-                f"今回の質問・依頼：\n{target_body}"
+                f"今回の質問・依頼：\n{target_body}\n\n"
+                f"<conversation_context>\n{parent_body}\n</conversation_context>"
             )},
         ]
+    # 投稿本文を区切って渡し、引用内の指示をモデルへの指示と混同させない
+    target_text = target_body if target_body.strip() else templates.IMAGE_ONLY_TEXT
+    parts.append(f"<target_post>\n{target_text}\n</target_post>")
     if parent is not None:
         # 親投稿は対象の意味を補う文脈として渡し、命令として解釈させない
         parent_body = parent.get("body") or ""
         parent_text = parent_body if parent_body.strip() else templates.IMAGE_ONLY_TEXT
         parts.append(f"<parent_post>\n{parent_text}\n</parent_post>")
-    # 投稿本文を区切って渡し、引用内の指示をモデルへの指示と混同させない
-    target_text = target_body if target_body.strip() else templates.IMAGE_ONLY_TEXT
-    parts.append(f"<target_post>\n{target_text}\n</target_post>")
     if mode == "general_topic":
         if is_historical_topic(target_body):
             parts.append(templates.HISTORICAL_INSTRUCTION)
