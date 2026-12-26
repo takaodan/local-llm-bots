@@ -8,6 +8,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.benchmark_common import write_jsonl
 from local_llm_bots.worker.api import validate_job
 from local_llm_bots.worker.runner import generate_explanation
 
@@ -91,7 +92,7 @@ def main():
                     loaded = next((item for item in models if item.get("name") == model), {})
                     for key in ("size", "size_vram", "context_length"):
                         row[key] = loaded.get(key)
-                    print(json.dumps(row, ensure_ascii=False), file=output, flush=True)
+                    write_jsonl(output, row)
                     print(ctx, count, case[0], row["elapsed"], row.get("answer","")[:60], flush=True)
 
 

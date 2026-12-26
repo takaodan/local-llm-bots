@@ -1,12 +1,12 @@
 """16K固定で長い初回解説からの履歴追加と押し出しを計測。"""
 import argparse
-import json
 import os
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.benchmark_common import write_jsonl
 from local_llm_bots.model.ollama import configured_model, configured_url
 from local_llm_bots.worker.api import validate_job
 from local_llm_bots.worker.runner import generate_explanation
@@ -69,7 +69,7 @@ def main():
         )
         row = dict(run=args.run_id, turn=turn, seed=args.seed, history=len(job["history"]),
                    matched=expected in result["body"], **result["stats"])
-        print(json.dumps(row, ensure_ascii=False), flush=True)
+        write_jsonl(sys.stdout, row)
 
 
 if __name__ == "__main__":

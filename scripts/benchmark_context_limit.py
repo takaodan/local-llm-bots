@@ -1,12 +1,11 @@
 """履歴12件の合成入力でコンテキスト境界を測定。"""
 import argparse
-import json
 from pathlib import Path
 import time
 import urllib.error
-import urllib.request
 
 from benchmark_worker_history import cases, make_job
+from scripts.benchmark_common import chat_request, read_chat_result, write_jsonl
 from local_llm_bots.model.prompts import build_messages
 
 
@@ -35,19 +34,17 @@ def run(ctx, rows, extra, label):
     # 各試行の先頭に異なる1桁を付けて接頭辞の再利用を抑制
     payload["messages"][0]["content"] = str(run.index % 10) + "\n" + payload["messages"][0]["content"]
     run.index += 1
-    request = urllib.request.Request(args.url+"/api/chat", json.dumps(payload).encode(),
-                                     {"Content-Type":"application/json"})
+    request = chat_request(args.url, payload)
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            result = json.load(response)
+        result = read_chat_result(request, timeout=90)
     except urllib.error.HTTPError as error:
         result = {"error":error.read().decode()}
     except OSError as error:
         result = {"error":str(error)}
     result.update(ctx=ctx, rows=rows, extra=extra, case=label,
                   seconds=round(time.monotonic()-started,3))
-    print(json.dumps(result,ensure_ascii=False),file=output,flush=True)
+    write_jsonl(output, result)
     print(ctx,label,result.get("prompt_eval_count"),result.get("eval_count"),
           result["seconds"],result.get("message",{}).get("content","")[:120],
           result.get("error",""),flush=True)
