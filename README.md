@@ -65,7 +65,8 @@ flowchart LR
 local_llm_bots/
 ├── model/       Ollama 呼び出しと解説・評価用プロンプト
 ├── assistant/   対話用の内部 API、人格・知識の読み込み、SSE 配信
-├── worker/      ジョブ API 通信、トークン予算管理、処理ループ
+├── integrations/chabot/  ジョブ API 通信、入力検証、リース期限の解析
+├── worker/      トークン予算管理、解説生成、処理ループ
 ├── cli/         会話・解説を手動で試す CLI
 ├── __main__.py  会話 CLI 起動口
 └── explain.py   解説 CLI 起動口

@@ -11,6 +11,8 @@ import sys
 import time
 from typing import Optional, cast
 
+from ..integrations.chabot.api import ApiError, WorkerApi
+from ..integrations.chabot.validation import parse_lease_expiry
 from ..model.explanation import ExplanationInput, GenerationOptions, WorkerJob
 from ..model.ollama import (
     configured_model,
@@ -26,7 +28,6 @@ from ..model.prompts import (
     requires_thinking,
     resolve_job_mode,
 )
-from .api import ApiError, WorkerApi
 # 既存の呼び出し元向けに計算関数と画像予算の公開名を維持
 from .context import (
     add_user_instruction,
@@ -198,7 +199,7 @@ def generate_explanation(
 
 def process_one(api, job: WorkerJob, *, model, ollama_url, timeout, fixed_response=None, sleep=time.sleep):
     """1ジョブを処理し、結果を最大3回送信する。送信不能なら例外で停止する。"""
-    expires = datetime.fromisoformat(job["leaseExpiresAt"].replace("Z", "+00:00"))
+    expires = parse_lease_expiry(job["leaseExpiresAt"])
     lease_seconds = (expires - datetime.now(timezone.utc)).total_seconds()
     if lease_seconds <= 0:
         return

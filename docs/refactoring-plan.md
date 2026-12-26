@@ -5,8 +5,8 @@
 
 ## 変更前後の構成
 
-開始時点の `331876a` と、第2段階のローカル変更を含む構成を比較する。
-解説処理に関係するファイルを抜粋した。第3段階以降の配置候補は「設計の方向性」に記載する。
+開始時点の `331876a` と、第3段階のローカル変更を含む構成を比較する。
+解説処理に関係するファイルを抜粋した。第4段階以降の配置候補は「設計の方向性」に記載する。
 
 ### 変更前（331876a）
 
@@ -21,7 +21,7 @@ local_llm_bots/
     └── evaluation_log.py  評価ログの保存
 ```
 
-### 変更後（第2段階）
+### 変更後（第3段階）
 
 ```text
 local_llm_bots/
@@ -29,13 +29,41 @@ local_llm_bots/
 │   ├── explanation.py   新規  投稿・画像・履歴・ジョブの型と生成設定
 │   ├── prompts.py       変更  解説入力の型を明示
 │   └── ollama.py        維持  推論リクエスト・応答検証
+├── integrations/chabot/
+│   ├── api.py           移動  ジョブ取得・画像取得・結果送信
+│   └── validation.py    新規  投稿・履歴・リース期限の検証
 └── worker/
-    ├── api.py           変更  ジョブの型を明示・通信切断と画像取得期限に対応
+    ├── api.py           変更  従来のインポート経路を維持
     ├── runner.py        変更  実行管理・推論・再試行・リース残時間の確認
     ├── context.py       新規  出力枠の決定・入力の見積もり・履歴調整
     ├── metrics.py       新規  試行ごとの計測値抽出・合計の算出
     └── evaluation_log.py  維持  評価ログの保存
 ```
+
+### 第3段階で分離したジョブ通信と検証
+
+```mermaid
+flowchart TB
+    subgraph old["変更前"]
+        R1["worker/runner.py"] --> W1["worker/api.py<br/>通信と検証"]
+        T1["旧形式の呼び出し元"] --> W1
+    end
+    subgraph current["変更後"]
+        R2["worker/runner.py"] --> A["chabot/api.py<br/>WorkerApi"]
+        R2 -->|"期限の解析"| V["chabot/validation.py<br/>parse_lease_expiry・validate_job"]
+        A -->|"取得したジョブの検証"| V
+        T2["既存のベンチマーク"] --> W2["worker/api.py<br/>互換用の公開窓口"]
+        W2 --> V
+        W2 --> A
+    end
+```
+
+| 変更前 | 第3段階の定義場所 |
+|---|---|
+| `worker/api.py` の `WorkerApi`、`ApiError` | [chabot/api.py](../local_llm_bots/integrations/chabot/api.py) |
+| `validate_job()` 内の対象投稿・親投稿の個別チェック | [chabot/validation.py](../local_llm_bots/integrations/chabot/validation.py) の `_validate_post_content()` |
+| `validate_job()` 内の v2 の質問・履歴・省略情報の検証 | 同ファイルの `_validate_v2_context()` |
+| `validate_job()` と `process_one()` の日時変換 | 同ファイルの `parse_lease_expiry()` |
 
 ### 解説生成の呼び出し関係
 
@@ -63,7 +91,7 @@ flowchart TB
 
 ### 機能から関数を探す
 
-| 機能 | 変更前の定義場所 | 第2段階の定義場所 |
+| 機能 | 変更前の定義場所 | 第3段階の定義場所 |
 |---|---|---|
 | 出力上限を決める | `runner.py` | [context.py](../local_llm_bots/worker/context.py) の `output_limit()` |
 | 画像を含む入力を見積もる | `runner.py` | `context.py` の `estimate_message_tokens()`、`estimate_input_tokens()`、`IMAGE_TOKEN_BUDGET` |
@@ -76,7 +104,7 @@ flowchart TB
 | 投稿・履歴・ジョブの構造を示す | 各関数で辞書のキーを参照 | `explanation.py` に `Image`、`Post`、`HistoryMessage`、`ExplanationInput`、`WorkerJob` を定義 |
 
 例えば、履歴をどこまで残すかは `context.py`、出力上限に達した後の再試行は `runner.py` で確認できる。
-投稿の型は `explanation.py` にまとまった。受信した値の検証は引き続き [api.py](../local_llm_bots/worker/api.py) の `validate_job()` が担う。
+投稿の型は `explanation.py` にまとまった。受信した値の検証は `chabot/validation.py` の `validate_job()` が担う。
 
 ## 維持する動作
 
@@ -167,3 +195,13 @@ flowchart TB
 単体テストは 129 件成功、管理者権限が必要な 2 件はスキップ。
 第1段階と同じ 160 ケースの結果と送信本文 213 件は、比較元および `331876a` と一致した。
 11 回の CPU 時間中央値は変更前 131.59 ms、変更後 130.83 ms。実モデルの性能判定は保留中。
+
+## 第3段階のローカル検証記録
+
+比較元は `a42b1d8`。旧形式、v2 解説、v2 追加質問について、項目の欠落、型違い、空値などを含む
+430 ケースを比較した。受理した 56 件は元の辞書を維持し、拒否した 374 件は例外の型とメッセージが一致した。
+既存のインポート経路と日時変換のテストを追加し、132 件成功、管理者権限が必要な 2 件はスキップ。
+
+固定応答の 160 ケースと送信本文 213 件は比較元および `331876a` と一致した。
+11 回の CPU 時間中央値は変更前 130.97 ms、変更後 130.50 ms。
+稼働中の API への接続と実モデルの推論性能は未検証。
