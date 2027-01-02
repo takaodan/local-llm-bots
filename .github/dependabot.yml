@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # 通常更新はリリース直後の不具合・乗っ取り回避のため7日間待機
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      # minor・patch更新をまとめて確認負荷を抑制（major更新は個別PRで互換性確認）
+      actions-versions:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
+      # セキュリティ更新はcooldown・update-types制限なしで優先対応
+      actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
