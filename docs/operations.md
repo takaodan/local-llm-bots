@@ -1,5 +1,7 @@
 # 開発・本番ワーカーの運用
 
+OS・GPU・Ollamaの導入とモデル常駐設定は [MLサーバー構築手順](server-setup.md) を参照。本書は構築後のワーカー導入・デプロイ・日常操作を扱う。
+
 Ubuntu、Python 3.12以降、systemd、curl、Git、起動済みOllamaを前提とする。本番配置スクリプトはPythonの安全なtar展開機能を使用。ワーカー本体とはPython要件が異なる。実際の秘密値はGitへ追加しない。
 
 ## 構成
